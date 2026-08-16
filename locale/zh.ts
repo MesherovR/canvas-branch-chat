@@ -171,5 +171,17 @@ export const zh: Record<string, string> = {
   'context.branchSeparator': '--- 分支 {n}{label} ---',
 
   // ── 命令 ──
-  'command.exportName': '导出当前 Canvas 对话树为 Markdown',
+  'command.exportName': '导出当前 Canvas 对话为 Markdown',
+
+  // ── 侧边栏 ──
+  'sidebar.title': 'Canvas Branch Chat',
+  'sidebar.targetNode': 'Canvas 目标节点',
+  'sidebar.noTarget': '⚠️ 未选中节点（请在 Canvas 上点击卡片）',
+  'sidebar.selectedTarget': '🎯 已选中："{text}"',
+  'sidebar.inputPlaceholder': '输入追问问题或分叉方向 (Ctrl+Enter 发送)...',
+  'sidebar.send': '📥 发送给 AI (Ctrl+Enter)',
+  'sidebar.sending': '⏳ AI 生成中...',
+  'sidebar.model': '模型',
+  'sidebar.openCommand': '打开 Canvas Branch Chat 侧边栏',
+  'sidebar.noCanvasActive': '⚠️ 请先打开 Obsidian Canvas',
 };

@@ -172,4 +172,16 @@ export const en: Record<string, string> = {
 
   // ── Commands ──
   'command.exportName': 'Export current Canvas conversation as Markdown',
+
+  // ── Sidebar ──
+  'sidebar.title': 'Canvas Branch Chat',
+  'sidebar.targetNode': 'Target Canvas Node',
+  'sidebar.noTarget': '⚠️ No node selected (click a card on Canvas)',
+  'sidebar.selectedTarget': '🎯 Selected: "{text}"',
+  'sidebar.inputPlaceholder': 'Enter follow-up question or direction (Ctrl+Enter to send)...',
+  'sidebar.send': '📥 Send to AI (Ctrl+Enter)',
+  'sidebar.sending': '⏳ Generating AI response...',
+  'sidebar.model': 'Model',
+  'sidebar.openCommand': 'Open Canvas Branch Chat sidebar',
+  'sidebar.noCanvasActive': '⚠️ Please open an Obsidian Canvas first',
 };

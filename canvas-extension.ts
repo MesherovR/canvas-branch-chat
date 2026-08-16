@@ -499,7 +499,14 @@ export default class CanvasBranchExtension {
     if (sysPrompt) {
       messages.push({ role: 'system', content: sysPrompt });
     }
-    messages.push({ role: 'user', content: sourceNode.text });
+    const chain = getAncestorChain(canvas, sourceNode.id);
+    const historyMessages = buildContextFromChain(
+      canvas,
+      chain,
+      this.plugin.settings.getContextRecentFull(),
+      this.plugin.settings.getContextTruncateChars(),
+    );
+    messages.push(...historyMessages);
 
     const baseUrl = this.plugin.settings.resolveBaseUrl(model);
     const provider = createProvider(model, apiKey, baseUrl);
@@ -579,8 +586,111 @@ export default class CanvasBranchExtension {
   // P2 #13: 多分支合并
   // ============================================================
 
+  /** 侧边栏调用的 Prompt 提交入口：从 specified sourceNode 链向下创建 user+AI 节点并发送 */
+  public async sendPromptToNode(
+    canvas: CanvasRuntimeView,
+    sourceNode: CanvasRuntimeNode,
+    promptText: string,
+    modelId?: string,
+  ): Promise<CanvasRuntimeNode | null> {
+    const model = modelId
+      ? this.plugin.settings.getModel(modelId) || this.plugin.settings.getDefaultModel()
+      : this.plugin.settings.getDefaultModel();
+
+    if (!model) {
+      new Notice(t('notice.noModel'));
+      return null;
+    }
+    const apiKey = this.plugin.settings.resolveApiKey(model);
+    if (!apiKey) {
+      new Notice(t('notice.noApiKeyShort', { var: model.apiKeyEnvVar }));
+      return null;
+    }
+
+    const customInstructions = this.plugin.settings.getSettings().customInstructions;
+    const branchColor = (sourceNode.getData() as ChatNodeData)?.chatBranchColor;
+
+    if (!getNodeRole(sourceNode)) {
+      setNodeRole(sourceNode, 'user');
+    }
+
+    const userNode = canvas.createTextNode({
+      pos: {
+        x: sourceNode.x,
+        y: sourceNode.y + sourceNode.height + 60,
+      },
+      text: promptText,
+      size: { width: sourceNode.width, height: 120 },
+      focus: false,
+    });
+    setNodeRole(userNode, 'user');
+    if (branchColor) {
+      setNodeMetadata(userNode, { chatBranchColor: branchColor });
+    }
+    this.addEdge(canvas, sourceNode.id, userNode.id, 'bottom', 'top', undefined, branchColor);
+
+    const answerNode = canvas.createTextNode({
+      pos: {
+        x: sourceNode.x,
+        y: userNode.y + 120 + 60,
+      },
+      text: t('common.thinking'),
+      size: { width: sourceNode.width, height: sourceNode.height },
+      focus: false,
+    });
+    setNodeRole(answerNode, 'assistant');
+    setNodeColor(answerNode, model.color || '#4A90D9');
+    setNodeMetadata(answerNode, { modelConfigId: model.id });
+    if (branchColor) {
+      setNodeMetadata(answerNode, { chatBranchColor: branchColor });
+    }
+    this.addEdge(canvas, userNode.id, answerNode.id, 'bottom', 'top', undefined, branchColor);
+
+    const chain = getAncestorChain(canvas, userNode.id);
+    const historyMessages = buildContextFromChain(
+      canvas,
+      chain,
+      this.plugin.settings.getContextRecentFull(),
+      this.plugin.settings.getContextTruncateChars(),
+    );
+
+    const messages: ChatMessage[] = [];
+    const sysPrompt = this.buildSystemPrompt(model.systemPrompt || customInstructions);
+    if (sysPrompt) {
+      messages.push({ role: 'system', content: sysPrompt });
+    }
+    messages.push(...historyMessages);
+
+    try {
+      const internalCanvas = canvas as unknown as { select?: (node: CanvasRuntimeNode) => void; deselectAll?: () => void };
+      internalCanvas.deselectAll?.();
+      internalCanvas.select?.(answerNode);
+    } catch {
+      // ignore
+    }
+
+    const baseUrl = this.plugin.settings.resolveBaseUrl(model);
+    const provider = createProvider(model, apiKey, baseUrl);
+    let fullText = '';
+
+    try {
+      await provider.streamChat(messages, (token: string) => {
+        fullText += token;
+        answerNode.setText(fullText);
+        canvas.requestSave();
+      });
+      answerNode.setText(fullText);
+      canvas.requestSave();
+      return answerNode;
+    } catch (error) {
+      answerNode.setText(`❌ ${error}`);
+      canvas.requestSave();
+      return answerNode;
+    }
+  }
+
   /** 获取 Canvas 中当前选中的节点列表 */
-  private getSelectedNodes(canvas: CanvasRuntimeView): CanvasRuntimeNode[] {
+  public getSelectedNodes(canvas: CanvasRuntimeView): CanvasRuntimeNode[] {
     const internalCanvas = canvas as unknown as {
       selection?: Set<CanvasRuntimeNode> | Map<string, CanvasRuntimeNode> | CanvasRuntimeNode[];
       nodes?: Map<string, CanvasRuntimeNode> | Record<string, CanvasRuntimeNode>;

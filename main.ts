@@ -9,10 +9,11 @@ import SettingsManager from './settings';
 import CanvasBranchExtension from './canvas-extension';
 import { SkillScanner } from './skill-scanner';
 import { t } from './locale';
+import { CanvasChatSidebarView, VIEW_TYPE_CANVAS_CHAT_SIDEBAR } from './sidebar-view';
 
 export default class CanvasBranchChatPlugin extends Plugin {
   settings: SettingsManager;
-  private canvasExtension: CanvasBranchExtension;
+  canvasExtension: CanvasBranchExtension;
   skillScanner: SkillScanner;
 
   async onload() {
@@ -28,16 +29,54 @@ export default class CanvasBranchChatPlugin extends Plugin {
     // 3. 注册 Canvas 分支对话扩展
     this.canvasExtension = new CanvasBranchExtension(this);
 
-    // 3. P1 #9: 注册导出命令
+    // 4. 注册 Sidebar 侧边栏 View
+    this.registerView(
+      VIEW_TYPE_CANVAS_CHAT_SIDEBAR,
+      (leaf) => new CanvasChatSidebarView(leaf, this)
+    );
+
+    // 5. 注册左侧 Ribbon 图标（用于一键打开右侧 Chat 侧边栏）
+    this.addRibbonIcon('git-fork', t('sidebar.title'), () => {
+      void this.activateSidebarView();
+    });
+
+    // 6. 注册侧边栏 Command
+    this.addCommand({
+      id: 'open-canvas-chat-sidebar',
+      name: t('sidebar.openCommand'),
+      callback: () => {
+        void this.activateSidebarView();
+      },
+    });
+
+    // 7. 注册导出命令
     this.addCommand({
       id: 'export-canvas-conversation',
       name: t('command.exportName'),
       callback: () => {
-        // 注意：Obsidian API 不直接暴露 Canvas 视图类型
-        // 用户主要通过右键菜单触发导出，这里作为补充入口
         new Notice(t('notice.useMenu'));
       },
     });
+  }
 
+  /** Активация и открытие боковой панели справа */
+  async activateSidebarView() {
+    const { workspace } = this.app;
+
+    let leaf = workspace.getLeavesOfType(VIEW_TYPE_CANVAS_CHAT_SIDEBAR)[0];
+    if (!leaf) {
+      const rightLeaf = workspace.getRightLeaf(false);
+      if (rightLeaf) {
+        leaf = rightLeaf;
+        await leaf.setViewState({
+          type: VIEW_TYPE_CANVAS_CHAT_SIDEBAR,
+          active: true,
+        });
+      }
+    }
+
+    if (leaf) {
+      workspace.revealLeaf(leaf);
+    }
   }
 }

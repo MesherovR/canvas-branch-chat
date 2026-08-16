@@ -283,8 +283,12 @@ export function buildContextFromChain(
     if (!text) continue;
     if (text === 'Loading...' || text === t('common.thinking')) continue;
 
-    // 从元数据读取角色
-    const metaRole = getNodeRole(node);
+    // 从元数据读取角色（若未标记但节点有文本，默认为 'user' 以兼容 Obsidian 手动创建的 Canvas 节点）
+    let metaRole = getNodeRole(node);
+    if (!metaRole) {
+      metaRole = 'user';
+      setNodeRole(node, 'user');
+    }
     if (metaRole !== 'user' && metaRole !== 'assistant') {
       // 未标记角色的节点跳过
       continue;
