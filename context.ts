@@ -8,9 +8,10 @@
  * MVP 策略：只走直系祖先链，不处理跨分支交汇。
  */
 
-import { App, TFile } from 'obsidian';
-import { CanvasRuntimeNode, CanvasRuntimeView, ChatMessage, CanvasData, ChatNodeData } from './types';
+import { App, TFile, Notice } from 'obsidian';
+import { CanvasRuntimeNode, CanvasRuntimeView, ChatMessage, CanvasData, ChatNodeData, ModelConfig } from './types';
 import type { CanvasTextData } from 'obsidian/canvas';
+import { createProvider } from './providers';
 import { t } from './locale';
 
 // ============================================================
@@ -101,16 +102,118 @@ export function findNodeById(
 }
 
 /**
- * Находит вики-ссылки вида [[ИмяЗаметки]] в тексте, читает файлы из Vault и подставляет их содержимое
+ * Извлекает ключевые понятия (словники) из текста для локального фильтра релевантности
  */
-export async function resolveWikiLinksInText(app: App, text: string): Promise<string> {
+export function extractKeywords(text: string): Set<string> {
+  const words = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(w => w.length > 2); // Исключаем короткие предлоги
+  return new Set(words);
+}
+
+/**
+ * Оценивает релевантность заметки-источника по отношению к вопросу пользователя.
+ * Анализирует имя заметки + заголовки # + первый абзац заметки.
+ */
+export function isSourceRelevantToQuery(queryText: string, noteName: string, noteContent: string): boolean {
+  const queryKeywords = extractKeywords(queryText);
+  if (queryKeywords.size === 0) return true;
+
+  // Извлекаем заголовок + первые 400 символов заметки
+  const headers = (noteContent.match(/^#{1,6}\s+.*$/gm) || []).join(' ');
+  const leadParagraph = noteContent.substring(0, 400);
+  const passportText = `${noteName} ${headers} ${leadParagraph}`.toLowerCase();
+
+  const passportKeywords = extractKeywords(passportText);
+
+  let matchCount = 0;
+  for (const word of queryKeywords) {
+    if (passportKeywords.has(word) || passportText.includes(word)) {
+      matchCount++;
+    }
+  }
+
+  return matchCount > 0;
+}
+
+/**
+ * Двухуровневая фильтрация источников (Уровень 1: Локальный JS + Уровень 2: Микро-запрос к ИИ)
+ */
+export async function filterCandidatesAsync<T extends { name: string; content: string }>(
+  app: App | undefined,
+  modelConfig: ModelConfig | undefined,
+  queryText: string,
+  candidates: T[]
+): Promise<T[]> {
+  if (candidates.length <= 1) return candidates;
+
+  // Уровень 1: Быстрый локальный фильтр ключевых слов (0 мс)
+  const level1Filtered = candidates.filter(c => isSourceRelevantToQuery(queryText, c.name, c.content));
+  if (level1Filtered.length > 0 && level1Filtered.length < candidates.length) {
+    new Notice(`🎯 Выбрано релевантных источников (JS): ${level1Filtered.length} из ${candidates.length}`);
+    return level1Filtered;
+  }
+
+  // Уровень 2: Микро-запрос к модели (если запрос обобщенный вроде "раскажи что тут")
+  if (modelConfig && queryText.trim().length > 2) {
+    try {
+      const apiKey = modelConfig.apiKey || '';
+      const baseUrl = modelConfig.baseUrl || 'http://127.0.0.1:1234';
+      const provider = createProvider(modelConfig, apiKey, baseUrl);
+
+      const sourcesList = candidates
+        .map((c, i) => `${i + 1}. [${c.name}]: ${c.content.substring(0, 150)}`)
+        .join('\n');
+
+      const microPrompt: ChatMessage[] = [
+        {
+          role: 'system',
+          content: 'You are a fast relevance filter. Given a user query and numbered sources, output ONLY the numbers of the relevant sources separated by commas (e.g. "1" or "1,2"). If all or none match, output all numbers.'
+        },
+        {
+          role: 'user',
+          content: `Query: "${queryText}"\n\nSources:\n${sourcesList}\n\nRelevant numbers:`
+        }
+      ];
+
+      let responseText = '';
+      await provider.streamChat(microPrompt, (token: string) => {
+        responseText += token;
+      });
+
+      const numbers = (responseText.match(/\d+/g) || []).map(Number);
+      const selectedIndexSet = new Set(numbers.map(n => n - 1));
+
+      const level2Filtered = candidates.filter((_, idx) => selectedIndexSet.has(idx));
+      if (level2Filtered.length > 0 && level2Filtered.length < candidates.length) {
+        new Notice(`🎯 ИИ-фильтр выбрал источники: ${level2Filtered.length} из ${candidates.length}`);
+        return level2Filtered;
+      }
+    } catch {
+      // Fallback на случай ошибки сети или модели
+    }
+  }
+
+  return candidates;
+}
+
+/**
+ * Находит вики-ссылки вида [[ИмяЗаметки]] в тексте, читает файлы из Vault и подставляет их содержимое с фильтрацией релевантности
+ */
+export async function resolveWikiLinksInText(
+  app: App,
+  text: string,
+  modelConfig?: ModelConfig,
+): Promise<string> {
   const wikiLinkRegex = /\[\[([^\]\|#]+)(?:#[^\]\|]+)?(?:\|([^\]]+))?\]\]/g;
   const matches = Array.from(text.matchAll(wikiLinkRegex));
 
   if (matches.length === 0) return text;
 
   const resolvedFiles = new Set<string>();
-  const appendBlocks: string[] = [];
+  const candidates: { name: string; file: TFile; content: string }[] = [];
 
   for (const match of matches) {
     const linkName = match[1]?.trim();
@@ -126,24 +229,33 @@ export async function resolveWikiLinksInText(app: App, text: string): Promise<st
     if (tFile instanceof TFile) {
       try {
         const fileContent = await app.vault.read(tFile);
-        appendBlocks.push(`\n\n--- [Справочный материал из [[${linkName}]]: ${tFile.name}] ---\n${fileContent}\n---`);
+        candidates.push({ name: linkName, file: tFile, content: fileContent });
       } catch {
         // ignore read error
       }
     }
   }
 
-  if (appendBlocks.length > 0) {
-    return text + appendBlocks.join('');
-  }
+  if (candidates.length === 0) return text;
 
-  return text;
+  // Двухуровневая фильтрация источников (JS + Микро-LLM)
+  const selected = await filterCandidatesAsync(app, modelConfig, text, candidates);
+
+  const appendBlocks = selected.map(
+    c => `\n\n--- [Справочный материал из [[${c.name}]]: ${c.file.name}] ---\n${c.content}\n---`
+  );
+
+  return text + appendBlocks.join('');
 }
 
 /**
  * 获取节点的文本内容（支持 async 读取 Canvas 中的 file 类型节点及 [[Вики-ссылки]]）
  */
-export async function getNodeTextAsync(app: App | undefined, node: CanvasRuntimeNode): Promise<string> {
+export async function getNodeTextAsync(
+  app: App | undefined,
+  node: CanvasRuntimeNode,
+  modelConfig?: ModelConfig,
+): Promise<string> {
   let baseText = '';
   const data = node.getData?.() as Record<string, any> | undefined;
 
@@ -170,7 +282,7 @@ export async function getNodeTextAsync(app: App | undefined, node: CanvasRuntime
 
   // 2. 如果有 app，解析 [[Вики-ссылки]]
   if (baseText && app) {
-    baseText = await resolveWikiLinksInText(app, baseText);
+    baseText = await resolveWikiLinksInText(app, baseText, modelConfig);
   }
 
   return baseText;
@@ -347,15 +459,55 @@ export async function buildContextFromChainAsync(
   chainNodeIds: string[],
   recentFullCount: number = 3,
   truncateChars: number = 500,
+  modelConfig?: ModelConfig,
 ): Promise<ChatMessage[]> {
   const messages: ChatMessage[] = [];
   let assistantSeen = 0;
 
+  // 1. Извлекаем главный текст вопроса пользователя (последнее текстовое сообщение)
+  let queryText = '';
   for (let i = chainNodeIds.length - 1; i >= 0; i--) {
     const node = findNodeById(canvas, chainNodeIds[i]);
     if (!node) continue;
+    const role = getNodeRole(node);
+    if (role === 'user' || !role) {
+      queryText = getNodeText(node).trim();
+      if (queryText) break;
+    }
+  }
 
-    let text = (await getNodeTextAsync(app, node)).trim();
+  // 2. Собираем все кандидаты заметок/конспектов/файлов из цепочки
+  const knowledgeCandidates: { id: string; name: string; content: string }[] = [];
+  for (const id of chainNodeIds) {
+    const node = findNodeById(canvas, id);
+    if (!node) continue;
+    const data = node.getData?.() as Record<string, any> | undefined;
+    const isDigest = data?.isDigest || (node as any).isDigest;
+    const isFile = data?.type === 'file' || (node as any).file;
+    if (isDigest || isFile) {
+      const nodeText = await getNodeTextAsync(app, node, modelConfig);
+      const name = isFile ? (data?.file || (node as any).file?.path || 'Файл') : (nodeText.substring(0, 40));
+      knowledgeCandidates.push({ id: node.id, name, content: nodeText });
+    }
+  }
+
+  // 3. Двухуровневая фильтрация (JS + Микро-LLM)
+  let excludedNodeIds = new Set<string>();
+  if (knowledgeCandidates.length > 1 && queryText) {
+    const selected = await filterCandidatesAsync(app, modelConfig, queryText, knowledgeCandidates);
+    const selectedIds = new Set(selected.map(s => s.id));
+    excludedNodeIds = new Set(knowledgeCandidates.filter(k => !selectedIds.has(k.id)).map(k => k.id));
+  }
+
+  // 4. Сборка итоговых сообщений без отфильтрованных нерелевантных узлов
+  for (let i = chainNodeIds.length - 1; i >= 0; i--) {
+    const nodeId = chainNodeIds[i];
+    if (excludedNodeIds.has(nodeId)) continue; // Отсекаем нерелевантную справку!
+
+    const node = findNodeById(canvas, nodeId);
+    if (!node) continue;
+
+    let text = (await getNodeTextAsync(app, node, modelConfig)).trim();
     if (!text) continue;
     if (text === 'Loading...' || text === t('common.thinking')) continue;
 
@@ -442,6 +594,7 @@ export async function buildBranchContextAsync(
   systemPrompt?: string,
   recentFullCount?: number,
   truncateChars?: number,
+  modelConfig?: ModelConfig,
 ): Promise<ChatMessage[]> {
   const messages: ChatMessage[] = [];
 
@@ -450,13 +603,13 @@ export async function buildBranchContextAsync(
   }
 
   const chain = getAncestorChain(canvas, sourceNodeId);
-  const historyMessages = await buildContextFromChainAsync(app, canvas, chain, recentFullCount, truncateChars);
+  const historyMessages = await buildContextFromChainAsync(app, canvas, chain, recentFullCount, truncateChars, modelConfig);
   messages.push(...historyMessages);
 
   if (branchDirection) {
     let resolvedDirection = branchDirection;
     if (app) {
-      resolvedDirection = await resolveWikiLinksInText(app, branchDirection);
+      resolvedDirection = await resolveWikiLinksInText(app, branchDirection, modelConfig);
     }
     messages.push({
       role: 'user',

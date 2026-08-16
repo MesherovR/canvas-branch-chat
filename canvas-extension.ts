@@ -292,6 +292,7 @@ export default class CanvasBranchExtension {
         effectiveSystemPrompt,
         this.plugin.settings.getContextRecentFull(),
         this.plugin.settings.getContextTruncateChars(),
+        model,
       );
 
       return { answerNode, messages, model, apiKey };
@@ -430,6 +431,7 @@ export default class CanvasBranchExtension {
             chain,
             this.plugin.settings.getContextRecentFull(),
             this.plugin.settings.getContextTruncateChars(),
+            model,
           );
 
           const messages: ChatMessage[] = [];
@@ -518,6 +520,7 @@ export default class CanvasBranchExtension {
       chain,
       this.plugin.settings.getContextRecentFull(),
       this.plugin.settings.getContextTruncateChars(),
+      model,
     );
     messages.push(...historyMessages);
 
