@@ -211,7 +211,8 @@ export class BranchModal extends Modal {
     const tplContainer = contentEl.createDiv({ cls: 'branch-templates-container' });
     tplContainer.createEl('span', { text: t('branch.templates'), cls: 'branch-templates-label' });
     for (const tpl of this.templates) {
-      const displayText = getLocale() === 'en' && tpl.text_en ? tpl.text_en : tpl.text;
+      const loc = getLocale();
+      const displayText = loc === 'ru' && tpl.text_ru ? tpl.text_ru : (loc === 'en' && tpl.text_en ? tpl.text_en : tpl.text);
       const chip = tplContainer.createEl('button', {
         text: displayText,
         cls: 'branch-template-chip',
@@ -230,11 +231,11 @@ export class BranchModal extends Modal {
       .setName(t('branch.framework'))
       .setDesc(t('branch.frameworkDesc'))
       .addDropdown((dropdown) => {
-        const isEn = getLocale() === 'en';
+        const loc = getLocale();
         dropdown.addOption('', t('branch.frameworkSelect'));
         for (const fw of this.frameworks) {
-          const fwName = isEn && fw.name_en ? fw.name_en : fw.name;
-          const fwDesc = isEn && fw.description_en ? fw.description_en : fw.description;
+          const fwName = loc === 'ru' && fw.name_ru ? fw.name_ru : (loc === 'en' && fw.name_en ? fw.name_en : fw.name);
+          const fwDesc = loc === 'ru' && fw.description_ru ? fw.description_ru : (loc === 'en' && fw.description_en ? fw.description_en : fw.description);
           dropdown.addOption(fw.id, `${fw.icon || '📋'} ${fwName}（${fw.directions.length}）${fwDesc}`);
         }
         dropdown.onChange((value) => {
@@ -249,9 +250,9 @@ export class BranchModal extends Modal {
 
   /** P2 #16: 应用框架到方向列表 */
   private applyFramework(fw: BranchFramework) {
-    const isEn = getLocale() === 'en';
-    const fwName = isEn && fw.name_en ? fw.name_en : fw.name;
-    const directions = isEn && fw.directions_en?.length ? fw.directions_en : fw.directions;
+    const loc = getLocale();
+    const fwName = loc === 'ru' && fw.name_ru ? fw.name_ru : (loc === 'en' && fw.name_en ? fw.name_en : fw.name);
+    const directions = loc === 'ru' && fw.directions_ru?.length ? fw.directions_ru : (loc === 'en' && fw.directions_en?.length ? fw.directions_en : fw.directions);
 
     // 检查是否有手输内容
     const hasContent = this.directionTexts.some(t => t.trim().length > 0);

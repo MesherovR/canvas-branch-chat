@@ -10,10 +10,11 @@
 import { Platform } from 'obsidian';
 import { zh } from './zh';
 import { en } from './en';
+import { ru } from './ru';
 
 type Locale = Record<string, string>;
 
-const locales: Record<string, Locale> = { zh, en };
+const locales: Record<string, Locale> = { zh, en, ru };
 
 /** Detect Obsidian UI language (system default) */
 function detectSystemLocale(): string {
@@ -21,6 +22,7 @@ function detectSystemLocale(): string {
   const ml = (window.moment as typeof import('moment') | undefined)?.locale?.();
   if (ml) {
     if (ml.startsWith('zh')) return 'zh';
+    if (ml.startsWith('ru')) return 'ru';
     if (ml.startsWith('en')) return 'en';
   }
   // fallback

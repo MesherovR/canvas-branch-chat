@@ -5,6 +5,7 @@
 import { App, Modal, Notice, Setting, DropdownComponent } from 'obsidian';
 import type { ExportConfig } from './export-types';
 import { DEFAULT_CONFIG } from './export-types';
+import { t } from './locale';
 
 export class ExportConfigModal extends Modal {
   private config: ExportConfig;
@@ -39,17 +40,17 @@ export class ExportConfigModal extends Modal {
 
     // 标题
     new Setting(contentEl)
-      .setName('📥 导出交互式 HTML')
+      .setName(t('exportHTML.title'))
       .setHeading();
 
     // 视图模式
     new Setting(contentEl)
-      .setName('视图模式')
-      .setDesc('默认显示的视图模式')
+      .setName(t('exportHTML.viewMode'))
+      .setDesc(t('exportHTML.viewModeDesc'))
       .addDropdown((dropdown: DropdownComponent) => {
         dropdown
-          .addOption('flow', '🌊 流式对话视图（推荐）')
-          .addOption('tree', '🌳 分支树视图（高级）')
+          .addOption('flow', t('exportHTML.flowView'))
+          .addOption('tree', t('exportHTML.treeView'))
           .setValue(this.config.viewMode)
           .onChange(value => {
             this.config.viewMode = value as 'flow' | 'tree';
@@ -58,13 +59,13 @@ export class ExportConfigModal extends Modal {
 
     // 主题
     new Setting(contentEl)
-      .setName('主题')
-      .setDesc('HTML 文件的默认主题')
+      .setName(t('exportHTML.theme'))
+      .setDesc(t('exportHTML.themeDesc'))
       .addDropdown((dropdown: DropdownComponent) => {
         dropdown
-          .addOption('auto', '🌓 跟随系统')
-          .addOption('light', '☀️ 亮色')
-          .addOption('dark', '🌙 暗色')
+          .addOption('auto', t('exportHTML.themeAuto'))
+          .addOption('light', t('exportHTML.themeLight'))
+          .addOption('dark', t('exportHTML.themeDark'))
           .setValue(this.config.theme)
           .onChange(value => {
             this.config.theme = value as 'light' | 'dark' | 'auto';
@@ -72,11 +73,11 @@ export class ExportConfigModal extends Modal {
       });
 
     // 分隔
-    new Setting(contentEl).setName('功能开关').setHeading();
+    new Setting(contentEl).setName(t('exportHTML.features')).setHeading();
 
     // 节点展开/收起
     new Setting(contentEl)
-      .setName('📋 节点展开/收起')
+      .setName(t('exportHTML.toggle'))
       .addToggle(toggle => {
         toggle
           .setValue(this.config.includeToggle)
@@ -87,7 +88,7 @@ export class ExportConfigModal extends Modal {
 
     // 对话回放
     new Setting(contentEl)
-      .setName('▶️ 对话回放')
+      .setName(t('exportHTML.replay'))
       .addToggle(toggle => {
         toggle
           .setValue(this.config.includeReplay)
@@ -98,7 +99,7 @@ export class ExportConfigModal extends Modal {
 
     // 搜索功能
     new Setting(contentEl)
-      .setName('🔍 搜索功能')
+      .setName(t('exportHTML.search'))
       .addToggle(toggle => {
         toggle
           .setValue(this.config.includeSearch)
@@ -108,35 +109,35 @@ export class ExportConfigModal extends Modal {
       });
 
     // 导出信息
-    new Setting(contentEl).setName('导出信息').setHeading();
+    new Setting(contentEl).setName(t('exportHTML.info')).setHeading();
 
     new Setting(contentEl)
-      .setName('节点数')
-      .setDesc(`${this.nodeCount} 个节点`);
+      .setName(t('exportHTML.nodeCount'))
+      .setDesc(t('exportHTML.nodeCountDesc', { n: this.nodeCount }));
 
     new Setting(contentEl)
-      .setName('预估文件大小')
+      .setName(t('exportHTML.estSize'))
       .setDesc(this.estimatedSize);
 
     new Setting(contentEl)
-      .setName('Markdown 渲染')
-      .setDesc('已启用（marked.js 预渲染）');
+      .setName(t('exportHTML.markdown'))
+      .setDesc(t('exportHTML.markdownDesc'));
 
     new Setting(contentEl)
-      .setName('移动端适配')
-      .setDesc('已启用（响应式 + 触摸优化）');
+      .setName(t('exportHTML.mobile'))
+      .setDesc(t('exportHTML.mobileDesc'));
 
     // 按钮
     new Setting(contentEl)
       .addButton(btn => {
         btn
-          .setButtonText('取消')
+          .setButtonText(t('common.cancel'))
           .onClick(() => this.close());
         return btn;
       })
       .addButton(btn => {
         btn
-          .setButtonText('📥 导出')
+          .setButtonText(t('exportHTML.exportBtn'))
           .setCta()
           .onClick(() => {
             this.onConfirm(this.config);
@@ -162,9 +163,9 @@ export async function saveExportFile(
   try {
     const vault = app.vault;
     await vault.create(defaultName, content);
-    new Notice('✅ 已导出到 Vault: ' + defaultName);
+    new Notice(t('notice.exportedToVault', { path: defaultName }));
   } catch (error) {
-    console.error('导出失败:', error);
-    new Notice('❌ 导出失败: ' + (error as Error).message);
+    console.error('Export failed:', error);
+    new Notice(t('notice.exportError', { error: (error as Error).message }));
   }
 }

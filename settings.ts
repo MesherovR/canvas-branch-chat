@@ -288,7 +288,7 @@ export default class SettingsManager {
   }
 
   /** 获取语言设置 */
-  getLanguage(): 'auto' | 'zh' | 'en' {
+  getLanguage(): 'auto' | 'zh' | 'en' | 'ru' {
     return this.settings.language || 'auto';
   }
 
@@ -377,10 +377,11 @@ class SettingsTab extends PluginSettingTab {
             auto: t('settings.languageAuto'),
             zh: '中文',
             en: 'English',
+            ru: 'Русский',
           })
           .setValue(this.manager.getLanguage())
           .onChange((value) => {
-            const language = value as 'auto' | 'zh' | 'en';
+            const language = value as 'auto' | 'zh' | 'en' | 'ru';
             void this.manager.setSettings({ language }).then(() => {
               setLocale(language);
               this.display(); // 用新语言重新渲染整个设置页

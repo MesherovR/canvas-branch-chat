@@ -137,7 +137,7 @@ export default class CanvasBranchExtension {
           void m.exportInteractiveHTML(this.plugin.app, cv, node.id);
         }).catch(err => {
           console.error('加载导出模块失败:', err);
-          new Notice('❌ 导出模块加载失败');
+          new Notice(t('notice.exportModuleFail'));
         });
       });
     });

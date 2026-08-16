@@ -263,6 +263,7 @@ export interface BranchTemplate {
   id: string;
   text: string;
   text_en?: string;
+  text_ru?: string;
   builtin: boolean;
 }
 
@@ -274,44 +275,50 @@ export interface BranchFramework {
   name: string;
   /** 框架名称（英文） */
   name_en?: string;
+  /** 框架名称（俄文） */
+  name_ru?: string;
   /** 图标 emoji */
   icon?: string;
   /** 方向列表 */
   directions: string[];
   /** 方向列表（英文） */
   directions_en?: string[];
+  /** 方向列表（俄文） */
+  directions_ru?: string[];
   /** 说明 */
   description: string;
   /** 说明（英文） */
   description_en?: string;
+  /** 说明（俄文） */
+  description_ru?: string;
   /** 内置 vs 用户自定义 */
   builtin: boolean;
 }
 
 /** 内置默认模板 */
 export const DEFAULT_BRANCH_TEMPLATES: BranchTemplate[] = [
-  { id: 'bt1', text: '从「____」角度分析', text_en: 'Analyze from "____" perspective', builtin: true },
-  { id: 'bt2', text: '换个思路继续', text_en: 'Try a different angle', builtin: true },
-  { id: 'bt3', text: '深入探讨：____', text_en: 'Dive deeper: ____', builtin: true },
-  { id: 'bt4', text: '假设____不成立呢', text_en: 'What if "____" is not true?', builtin: true },
-  { id: 'bt5', text: '补充一个角度', text_en: 'Add another perspective', builtin: true },
+  { id: 'bt1', text: '从「____」角度分析', text_en: 'Analyze from "____" perspective', text_ru: 'Проанализировать с точки зрения «____»', builtin: true },
+  { id: 'bt2', text: '换个思路继续', text_en: 'Try a different angle', text_ru: 'Попробовать другой подход', builtin: true },
+  { id: 'bt3', text: '深入探讨：____', text_en: 'Dive deeper: ____', text_ru: 'Подробнее о: ____', builtin: true },
+  { id: 'bt4', text: '假设____不成立呢', text_en: 'What if "____" is not true?', text_ru: 'Что если «____» неверно?', builtin: true },
+  { id: 'bt5', text: '补充一个角度', text_en: 'Add another perspective', text_ru: 'Добавить еще один ракурс', builtin: true },
 ];
 
 /** P2 #16: 内置框架预设（前 8 个优先级更高） */
 export const DEFAULT_FRAMEWORKS: BranchFramework[] = [
-  { id: 'fw1', name: '正反合', name_en: 'Thesis-Antithesis-Synthesis', icon: '⚖️', directions: ['正方观点', '反方观点', '综合以上正反'], directions_en: ['Thesis: arguments for', 'Antithesis: arguments against', 'Synthesis: combine both sides'], description: '快速辩证，正反综合', description_en: 'Quick dialectical debate, synthesize pros and cons', builtin: true },
-  { id: 'fw2', name: '多角度分析', name_en: 'Multi-Perspective', icon: '🔍', directions: ['从技术角度', '从成本角度', '从用户体验角度', '从风险角度'], directions_en: ['From a technical perspective', 'From a cost perspective', 'From a UX perspective', 'From a risk perspective'], description: '全面评估问题的多个维度', description_en: 'Evaluate the problem from multiple dimensions', builtin: true },
-  { id: 'fw3', name: '六顶思考帽', name_en: 'Six Thinking Hats', icon: '🎩', directions: ['白帽：客观事实和数据', '红帽：直觉、情感和预感', '黑帽：风险、批判和问题', '黄帽：积极价值和利益', '绿帽：创新和可能性', '蓝帽：全局总结和流程控制'], directions_en: ['White Hat: facts and data', 'Red Hat: intuition and feelings', 'Black Hat: risks and criticism', 'Yellow Hat: benefits and value', 'Green Hat: creativity and possibilities', 'Blue Hat: process and summary'], description: '团队讨论，六种思维模式', description_en: 'Team discussion with six thinking modes', builtin: true },
-  { id: 'fw4', name: '渐进细化', name_en: 'Progressive Refinement', icon: '🔬', directions: ['概述这个问题', '深入分析关键细节', '提出具体执行方案'], directions_en: ['Overview of the problem', 'Deep dive into key details', 'Propose actionable solutions'], description: '从概到深，逐步聚焦', description_en: 'From overview to deep dive, progressively focus', builtin: true },
-  { id: 'fw5', name: 'SWOT', name_en: 'SWOT', icon: '📊', directions: ['优势 (Strengths)', '劣势 (Weaknesses)', '机会 (Opportunities)', '威胁 (Threats)'], directions_en: ['Strengths', 'Weaknesses', 'Opportunities', 'Threats'], description: '战略分析经典框架', description_en: 'Classic strategic analysis framework', builtin: true },
-  { id: 'fw6', name: '5W2H', name_en: '5W2H', icon: '📋', directions: ['What：是什么', 'Why：为什么做', 'Who：谁负责', 'When：时间节点', 'Where：在哪做', 'How：怎么做', 'How much：预算多少'], directions_en: ['What: define the objective', 'Why: the reason behind it', 'Who: responsible person', 'When: timeline', 'Where: location/context', 'How: execution plan', 'How much: budget/resources'], description: '项目规划全景分析', description_en: 'Comprehensive project planning analysis', builtin: true },
-  { id: 'fw7', name: '利弊得失', name_en: 'Pros & Cons', icon: '💰', directions: ['做的收益', '不做的风险', '折中方案'], directions_en: ['Benefits of doing it', 'Risks of not doing it', 'Compromise/middle ground'], description: '决策权衡利弊', description_en: 'Weigh pros and cons for decision-making', builtin: true },
-  { id: 'fw8', name: '复盘四步', name_en: 'Retrospective (4 Steps)', icon: '🔄', directions: ['目标是什么', '实际怎样', '差距原因', '下次怎么改'], directions_en: ['What was the goal?', 'What actually happened?', 'Why the gap?', 'How to improve next time?'], description: '经验总结与改进', description_en: 'Reflect on experience and improve', builtin: true },
-  { id: 'fw9', name: 'MECE 互斥穷尽', name_en: 'MECE (Mutually Exclusive, Collectively Exhaustive)', icon: '🧩', directions: ['按维度 A 分类分析', '按维度 B 分类分析（与 A 互斥）', '检查是否有遗漏'], directions_en: ['Classify by dimension A', 'Classify by dimension B (mutually exclusive with A)', 'Check for gaps (collectively exhaustive)'], description: '不重不漏地拆解问题', description_en: 'Decompose without overlap or gaps', builtin: true },
-  { id: 'fw10', name: 'Past-Present-Future', name_en: 'Past-Present-Future', icon: '⏳', directions: ['过去怎么做的（历史经验）', '现在的情况（现状盘点）', '未来怎么走（趋势预判）'], directions_en: ['Past: historical experience', 'Present: current situation', 'Future: trend and direction'], description: '时间线视角分析', description_en: 'Timeline perspective analysis', builtin: true },
-  { id: 'fw11', name: '假设-验证-结论', name_en: 'Hypothesis-Test-Conclusion', icon: '💡', directions: ['提出假设', '设计验证方法', '预判可能结论'], directions_en: ['Propose a hypothesis', 'Design a verification method', 'Anticipate possible conclusions'], description: '科学推理方法论', description_en: 'Scientific reasoning methodology', builtin: true },
-  { id: 'fw12', name: '用户旅程', name_en: 'User Journey', icon: '🛤️', directions: ['发现阶段（用户怎么知道）', '决策阶段（为什么选你）', '使用阶段（体验如何）', '流失阶段（为什么离开）'], directions_en: ['Discovery: how users find you', 'Decision: why they choose you', 'Usage: the experience', 'Churn: why they leave'], description: '产品视角用户全链路', description_en: 'Full user journey from a product perspective', builtin: true },
-  { id: 'fw13', name: '技术选型对比', name_en: 'Tech Stack Comparison', icon: '⚙️', directions: ['方案 A 优劣', '方案 B 优劣', '综合推荐'], directions_en: ['Option A: pros & cons', 'Option B: pros & cons', 'Recommendation & summary'], description: '技术方案对比决策', description_en: 'Compare technical solutions for decision-making', builtin: true },
+  { id: 'fw1', name: '正反合', name_en: 'Thesis-Antithesis-Synthesis', name_ru: 'Тезис-Антитезис-Синтез', icon: '⚖️', directions: ['正方观点', '反方观点', '综合以上正反'], directions_en: ['Thesis: arguments for', 'Antithesis: arguments against', 'Synthesis: combine both sides'], directions_ru: ['Аргументы «ЗА»', 'Аргументы «ПРОТИВ»', 'Синтез и выводы'], description: '快速辩证，正反综合', description_en: 'Quick dialectical debate, synthesize pros and cons', description_ru: 'Быстрый диалектический анализ и объединение противоположностей', builtin: true },
+  { id: 'fw2', name: '多角度分析', name_en: 'Multi-Perspective', name_ru: 'Многоаспектный анализ', icon: '🔍', directions: ['从技术角度', '从成本角度', '从用户体验角度', '从风险角度'], directions_en: ['From a technical perspective', 'From a cost perspective', 'From a UX perspective', 'From a risk perspective'], directions_ru: ['С технической стороны', 'С точки зрения затрат', 'С точки зрения UX / удобства', 'С точки зрения рисков'], description: '全面评估问题的多个维度', description_en: 'Evaluate the problem from multiple dimensions', description_ru: 'Комплексная оценка проблемы по ключевым измерениям', builtin: true },
+  { id: 'fw3', name: '六顶思考帽', name_en: 'Six Thinking Hats', name_ru: 'Шесть шляп мышления', icon: '🎩', directions: ['白帽：客观事实和数据', '红帽：直觉、情感和预感', '黑帽：风险、批判和问题', '黄帽：积极价值和利益', '绿帽：创新和可能性', '蓝帽：全局总结和流程控制'], directions_en: ['White Hat: facts and data', 'Red Hat: intuition and feelings', 'Black Hat: risks and criticism', 'Yellow Hat: benefits and value', 'Green Hat: creativity and possibilities', 'Blue Hat: process and summary'], directions_ru: ['Белая шляпа: Факты и данные', 'Красная шляпа: Интуиция и эмоции', 'Черная шляпа: Риски и критика', 'Желтая шляпа: Выгода и преимущества', 'Зеленая шляпа: Идеи и креатив', 'Синяя шляпа: Итоги и управление'], description: '团队讨论，六种思维模式', description_en: 'Team discussion with six thinking modes', description_ru: 'Командное обсуждение с применением 6 режимов мышления', builtin: true },
+  { id: 'fw4', name: '渐进细化', name_en: 'Progressive Refinement', name_ru: 'Пошаговое углубление', icon: '🔬', directions: ['概述这个问题', '深入分析关键细节', '提出具体执行方案'], directions_en: ['Overview of the problem', 'Deep dive into key details', 'Propose actionable solutions'], directions_ru: ['Обзор проблемы', 'Детальный анализ ключевых аспектов', 'Конкретный план действий'], description: '从概到深，逐步聚焦', description_en: 'From overview to deep dive, progressively focus', description_ru: 'От общего обзора к глубокому анализу и шагам', builtin: true },
+  { id: 'fw5', name: 'SWOT', name_en: 'SWOT', name_ru: 'SWOT-анализ', icon: '📊', directions: ['优势 (Strengths)', '劣势 (Weaknesses)', '机会 (Opportunities)', '威胁 (Threats)'], directions_en: ['Strengths', 'Weaknesses', 'Opportunities', 'Threats'], directions_ru: ['Сильные стороны (Strengths)', 'Слабые стороны (Weaknesses)', 'Возможности (Opportunities)', 'Угрозы (Threats)'], description: '战略分析经典框架', description_en: 'Classic strategic analysis framework', description_ru: 'Классический фреймворк стратегического анализа', builtin: true },
+  { id: 'fw6', name: '5W2H', name_en: '5W2H', name_ru: '5W2H', icon: '📋', directions: ['What：是什么', 'Why：为什么做', 'Who：谁负责', 'When：时间节点', 'Where：在哪做', 'How：怎么做', 'How much：预算多少'], directions_en: ['What: define the objective', 'Why: the reason behind it', 'Who: responsible person', 'When: timeline', 'Where: location/context', 'How: execution plan', 'How much: budget/resources'], directions_ru: ['What: Что делаем', 'Why: Зачем делаем', 'Who: Кто отвечает', 'When: Сроки', 'Where: Где/Контекст', 'How: Как делаем', 'How much: Бюджет и ресурсы'], description: '项目规划全景分析', description_en: 'Comprehensive project planning analysis', description_ru: 'Полная декомпозиция планирования проекта', builtin: true },
+  { id: 'fw7', name: '利弊得失', name_en: 'Pros & Cons', name_ru: 'Плюсы и минусы', icon: '💰', directions: ['做的收益', '不做的风险', '折中方案'], directions_en: ['Benefits of doing it', 'Risks of not doing it', 'Compromise/middle ground'], directions_ru: ['Выгода от реализации', 'Риски отказа от решения', 'Компромиссный вариант'], description: '决策权衡利弊', description_en: 'Weigh pros and cons for decision-making', description_ru: 'Оценка решений и взвешивание рисков', builtin: true },
+  { id: 'fw8', name: '复盘四步', name_en: 'Retrospective (4 Steps)', name_ru: 'Ретроспектива (4 шага)', icon: '🔄', directions: ['目标是什么', '实际怎样', '差距原因', '下次怎么改'], directions_en: ['What was the goal?', 'What actually happened?', 'Why the gap?', 'How to improve next time?'], directions_ru: ['Какая была цель?', 'Что получилось на самом деле?', 'В чем причина разрыва?', 'Как улучшить в следующий раз?'], description: '经验总结与改进', description_en: 'Reflect on experience and improve', description_ru: 'Анализ опыта и планирование улучшений', builtin: true },
+  { id: 'fw9', name: 'MECE 互斥穷尽', name_en: 'MECE (Mutually Exclusive, Collectively Exhaustive)', name_ru: 'MECE (Взаимно искл., в сумме исчерп.)', icon: '🧩', directions: ['按维度 A 分类分析', '按维度 B 分类分析（与 A 互斥）', '检查是否有遗漏'], directions_en: ['Classify by dimension A', 'Classify by dimension B (mutually exclusive with A)', 'Check for gaps (collectively exhaustive)'], directions_ru: ['Анализ по измерению А', 'Анализ по измерению Б (не пересекается с А)', 'Проверка полноты (нет ли пробелов)'], description: '不重不漏地拆解问题', description_en: 'Decompose without overlap or gaps', description_ru: 'Системное структурирование без накладок и упущений', builtin: true },
+  { id: 'fw10', name: 'Past-Present-Future', name_en: 'Past-Present-Future', name_ru: 'Прошлое-Настоящее-Будущее', icon: '⏳', directions: ['过去怎么做的（历史经验）', '现在的情况（现状盘点）', '未来怎么走（趋势预判）'], directions_en: ['Past: historical experience', 'Present: current situation', 'Future: trend and direction'], directions_ru: ['Как было раньше (история и опыт)', 'Текущая ситуация (факты)', 'Что ждет в будущем (тренды и прогнозы)'], description: '时间线视角分析', description_en: 'Timeline perspective analysis', description_ru: 'Анализ во временном контексте', builtin: true },
+  { id: 'fw11', name: '假设-验证-结论', name_en: 'Hypothesis-Test-Conclusion', name_ru: 'Гипотеза-Проверка-Вывод', icon: '💡', directions: ['提出假设', '设计验证方法', '预判可能结论'], directions_en: ['Propose a hypothesis', 'Design a verification method', 'Anticipate possible conclusions'], directions_ru: ['Формулировка гипотезы', 'Метод проверки', 'Предполагаемый вывод'], description: '科学推理方法论', description_en: 'Scientific reasoning methodology', description_ru: 'Научный метод проверки предположений', builtin: true },
+  { id: 'fw12', name: '用户旅程', name_en: 'User Journey', name_ru: 'Путь пользователя (User Journey)', icon: '🛤️', directions: ['发现阶段（用户怎么知道）', '决策阶段（为什么选你）', '使用阶段（体验如何）', '流失阶段（为什么离开）'], directions_en: ['Discovery: how users find you', 'Decision: why they choose you', 'Usage: the experience', 'Churn: why they leave'], directions_ru: ['Обнаружение (как узнают)', 'Принятие решения (почему выбирают)', 'Использование (впечатления)', 'Отток (почему уходят)'], description: '产品视角用户全链路', description_en: 'Full user journey from a product perspective', description_ru: 'Анализ клиентского пути глазами продуктолога', builtin: true },
+  { id: 'fw13', name: '技术选型对比', name_en: 'Tech Stack Comparison', name_ru: 'Сравнение тех. решений', icon: '⚙️', directions: ['方案 A 优劣', '方案 B 优劣', '综合推荐'], directions_en: ['Option A: pros & cons', 'Option B: pros & cons', 'Recommendation & summary'], directions_ru: ['Вариант А: плюсы и минусы', 'Вариант Б: плюсы и минусы', 'Итоговая рекомендация'], description: '技术方案对比决策', description_en: 'Compare technical solutions for decision-making', description_ru: 'Сравнение архитектурных и технических альтернатив', builtin: true },
 ];
 
 /** P1 #8: 分支颜色调色板 */
@@ -342,7 +349,7 @@ export interface PluginSettingsV2 {
   summaryGuidance?: boolean;
 
   /** 界面语言（'auto' = 跟随系统） */
-  language?: 'auto' | 'zh' | 'en';
+  language?: 'auto' | 'zh' | 'en' | 'ru';
 }
 
 /** Provider 默认配置 */

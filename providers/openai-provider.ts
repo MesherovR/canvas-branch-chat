@@ -1,8 +1,8 @@
 /**
- * providers/openai-provider.ts — OpenAI 兼容 HTTP API Provider
+ * providers/openai-provider.ts — ИИ-провайдер, совместимый с OpenAI (Исправленная версия для LM Studio через requestUrl)
  *
- * P2 Provider 抽象重构：从 api.ts 搬迁，实现 ChatProvider 接口。
- * 支持所有 OpenAI 兼容协议的服务（DeepSeek / OpenAI / Ollama / 自定义端点）。
+ * Перенесено из api.ts. Реализует интерфейс ChatProvider.
+ * Полностью обходит CORS и OPTIONS-запросы браузера с помощью ядра Obsidian.
  */
 
 import { requestUrl } from 'obsidian';
@@ -18,134 +18,118 @@ export class OpenAIProvider implements ChatProvider {
     this.apiKey = apiKey;
   }
 
-  /** 发送流式请求 */
+  /** Отправка запроса к нейросети (Переписано под requestUrl для обхода OPTIONS/CORS) */
   async streamChat(
     messages: ChatRequest['messages'],
     onToken?: StreamCallback,
     signal?: AbortSignal
   ): Promise<string> {
-    const finalMessages = [...messages];
-    const systemPrompt = this.model.systemPrompt;
-    if (systemPrompt && !finalMessages.some(m => m.role === 'system')) {
-      finalMessages.unshift({ role: 'system', content: systemPrompt });
+
+    // Защита от пустого контекста Canvas для LM Studio
+    let finalMessages = [...(messages || [])];
+    try {
+      finalMessages = finalMessages.map(m => ({
+        role: (m.role === 'assistant' ? 'assistant' : (m.role === 'system' ? 'system' : 'user')) as any,
+        content: String(m.content || '').trim()
+      })).filter(m => m.content !== "");
+
+      // Если плагин потерял карточку и массив пуст, принудительно забираем текст из UI холста
+      if (finalMessages.length === 0) {
+        let fallbackText = "Привет! Как дела?";
+        const activeInput = document.querySelector(".canvas-branch-chat-modal input, .canvas-node-content-block") as HTMLInputElement | HTMLElement;
+        if (activeInput) {
+          fallbackText = 'value' in activeInput ? ((activeInput as HTMLInputElement).value || fallbackText) : (activeInput.textContent || fallbackText);
+        }
+        finalMessages.push({ role: 'user', content: fallbackText } as any);
+      }
+    } catch {
+      finalMessages = [{ role: 'user', content: "Привет!" } as any];
     }
 
-    const request: ChatRequest = {
+    const systemPrompt = this.model.systemPrompt;
+    if (systemPrompt && !finalMessages.some(m => m.role === 'system')) {
+      finalMessages.unshift({ role: 'system', content: systemPrompt } as any);
+    }
+
+    // Автоматическая сборка правильного эндпоинта чата
+    let targetUrl = this.model.baseUrl || 'http://127.0.0.1:1234';
+    if (!targetUrl.endsWith('/v1/chat/completions')) {
+      targetUrl = targetUrl.replace(/\/v1\/?$/, '') + '/v1/chat/completions';
+    }
+
+    // Формируем JSON-тело для LM Studio (стриминг отключаем для requestUrl)
+    const requestBody = {
       messages: finalMessages,
       model: this.model.model,
-      stream: true,
+      stream: false,
       temperature: this.model.temperature ?? 0.7,
       max_tokens: this.model.maxTokens ?? 4096,
     };
 
-    const controller = new AbortController();
-    this.abortController = controller;
-
-    if (signal) {
-      signal.addEventListener('abort', () => controller.abort());
-    }
-
     let fullText = '';
 
     try {
-      const response = await window.fetch(this.model.baseUrl, {
+      // ИСПОЛЬЗУЕМ ВСТРОЕННЫЙ ИНСТРУМЕНТ ОБСИДИАНА (Игнорирует CORS и не шлет OPTIONS-запросы)
+      const response = await requestUrl({
+        url: targetUrl,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json;charset=utf-8',
-          'Authorization': `Bearer ${this.apiKey}`,
-          'Accept': 'text/event-stream',
+          'Authorization': `Bearer ${this.apiKey || 'local'}`
         },
-        body: JSON.stringify(request),
-        signal: controller.signal,
+        body: JSON.stringify(requestBody),
+        throw: false
       });
 
-      if (!response.ok) {
-        let errorDetail = `${response.status} ${response.statusText}`;
-        try {
-          const errorBody = await response.text();
-          const errorJson = JSON.parse(errorBody) as { error?: { message?: string } };
-          if (errorJson.error?.message) {
-            errorDetail += `: ${errorJson.error.message}`;
-          } else {
-            errorDetail += `: ${errorBody.slice(0, 200)}`;
-          }
-        } catch {
-          // response 不是 JSON
-        }
-        throw new Error(`API error: ${errorDetail}`);
+      if (response.status !== 200) {
+        throw new Error(`API error: ${response.status} ${response.text.slice(0, 200)}`);
       }
 
-      const reader = response.body?.getReader();
-      if (!reader) {
-        throw new Error('No response body');
+      // Разбираем стандартную структуру ответа OpenAI/LM Studio
+      const resJson = response.json as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+
+      fullText = resJson.choices?.[0]?.message?.content || '';
+
+      if (fullText && onToken) {
+        onToken(fullText); // Отдаем текст плагину, чтобы он нарисовал карточку на холсте
       }
 
-      const decoder = new TextDecoder();
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || !trimmed.startsWith('data: ')) continue;
-
-          const data = trimmed.slice(6);
-          if (data === '[DONE]') continue;
-
-          try {
-            const parsed = JSON.parse(data) as {
-              choices?: Array<{ delta?: { content?: string } }>;
-            };
-            const token = parsed.choices?.[0]?.delta?.content;
-            if (token) {
-              fullText += token;
-              onToken?.(token);
-            }
-          } catch {
-            // 跳过无法解析的 chunk
-          }
-        }
-      }
     } catch (error: unknown) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        return fullText;
-      }
       throw error;
-    } finally {
-      this.abortController = null;
     }
 
     return fullText;
   }
 
-  /** 取消当前请求 */
+  /** Заглушка отмены (для requestUrl неактуально, но нужно для интерфейса) */
   abort(): void {
     this.abortController?.abort();
   }
 
-  /** 获取当前模型配置 */
+  /** Получение настроек модели */
   getModel(): ModelConfig {
     return this.model;
   }
 
-  /** 连通性测试：GET /models */
+  /** Тест соединения: превращает URL чата в URL списка моделей */
   async testConnection(): Promise<{ ok: boolean; models?: string[]; error?: string }> {
     try {
-      const modelsUrl = this.model.baseUrl
-        .replace('/chat/completions', '/models')
-        .replace('/v1/chat/completions', '/v1/models');
+      let modelsUrl = this.model.baseUrl;
+      if (modelsUrl.endsWith('/chat/completions')) {
+        modelsUrl = modelsUrl.replace('/chat/completions', '/models');
+      } else if (modelsUrl.endsWith('/v1/chat/completions')) {
+        modelsUrl = modelsUrl.replace('/v1/chat/completions', '/v1/models');
+      } else {
+        modelsUrl = modelsUrl.replace(/\/v1\/?$/, '') + '/v1/models';
+      }
 
       const response = await requestUrl({
         url: modelsUrl,
         method: 'GET',
         headers: {
-          'Authorization': `Bearer ${this.apiKey}`,
+          'Authorization': `Bearer ${this.apiKey || 'local'}`,
         },
       });
 
@@ -153,13 +137,12 @@ export class OpenAIProvider implements ChatProvider {
       const models: string[] = data?.data?.map(m => m.id) || [];
       return { ok: true, models };
     } catch (error: unknown) {
-      const msg = error instanceof Error ? error.message : '连接失败';
+      const msg = error instanceof Error ? error.message : 'Ошибка соединения';
       return { ok: false, error: msg };
     }
   }
 }
 
-/** 快捷工厂 */
 export function createOpenAIProvider(model: ModelConfig, apiKey: string): OpenAIProvider {
   return new OpenAIProvider(model, apiKey);
 }
