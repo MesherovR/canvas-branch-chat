@@ -16,7 +16,7 @@ import { CanvasRuntimeNode, CanvasRuntimeView, ChatMessage, ModelConfig, BRANCH_
 import { createProvider } from './providers';
 import { getNodeScrollHeight, generateId, truncateText } from './utils';
 import { BranchModal, BranchDirection } from './branch-modal';
-import { buildBranchContext, buildContextFromChain, buildMergeContext, getAncestorChain, getNodeRole, setNodeRole, setNodeColor, setNodeMetadata, findNodeById } from './context';
+import { buildBranchContext, buildBranchContextAsync, buildContextFromChain, buildContextFromChainAsync, buildMergeContext, getAncestorChain, getNodeRole, setNodeRole, setNodeColor, setNodeMetadata, findNodeById } from './context';
 import { exportCanvasConversation } from './export';
 import { parseSkillTag } from './skill-scanner';
 import { MergeModal } from './merge-modal';
@@ -239,7 +239,7 @@ export default class CanvasBranchExtension {
     const branchColor = (index: number) => BRANCH_COLOR_PALETTE[index % BRANCH_COLOR_PALETTE.length];
 
     // 为每个方向创建 AI 回答节点 + 连线
-    const branches = directions.map((dir, i) => {
+    const branchPromises = directions.map(async (dir, i) => {
       // 按方向取模型
       const model = this.plugin.settings.getModel(dir.modelId) || this.plugin.settings.getDefaultModel();
       if (!model) return null;
@@ -277,7 +277,8 @@ export default class CanvasBranchExtension {
 
       this.addEdge(canvas, sourceNode.id, answerNode.id, 'right', 'top', edgeLabel, bColor);
 
-      const messages = buildBranchContext(
+      const messages = await buildBranchContextAsync(
+        this.plugin.app,
         canvas,
         sourceNode.id,
         effectiveDirection,
@@ -287,7 +288,10 @@ export default class CanvasBranchExtension {
       );
 
       return { answerNode, messages, model, apiKey };
-    }).filter((b): b is NonNullable<typeof b> => b !== null);
+    });
+
+    const rawBranches = await Promise.all(branchPromises);
+    const branches = rawBranches.filter((b): b is NonNullable<typeof b> => b !== null);
 
     // 并行请求所有方向（每方向独立模型）
     await Promise.allSettled(
@@ -413,7 +417,8 @@ export default class CanvasBranchExtension {
           // 3. 构建上下文（从 user 节点向上遍历）
           // P2 #15: 分级压缩
           const chain = getAncestorChain(canvas, userNode.id);
-          const historyMessages = buildContextFromChain(
+          const historyMessages = await buildContextFromChainAsync(
+            this.plugin.app,
             canvas,
             chain,
             this.plugin.settings.getContextRecentFull(),
@@ -500,7 +505,8 @@ export default class CanvasBranchExtension {
       messages.push({ role: 'system', content: sysPrompt });
     }
     const chain = getAncestorChain(canvas, sourceNode.id);
-    const historyMessages = buildContextFromChain(
+    const historyMessages = await buildContextFromChainAsync(
+      this.plugin.app,
       canvas,
       chain,
       this.plugin.settings.getContextRecentFull(),
@@ -647,7 +653,8 @@ export default class CanvasBranchExtension {
     this.addEdge(canvas, userNode.id, answerNode.id, 'bottom', 'top', undefined, branchColor);
 
     const chain = getAncestorChain(canvas, userNode.id);
-    const historyMessages = buildContextFromChain(
+    const historyMessages = await buildContextFromChainAsync(
+      this.plugin.app,
       canvas,
       chain,
       this.plugin.settings.getContextRecentFull(),

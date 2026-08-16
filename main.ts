@@ -36,7 +36,7 @@ export default class CanvasBranchChatPlugin extends Plugin {
     );
 
     // 5. 注册左侧 Ribbon 图标（用于一键打开右侧 Chat 侧边栏）
-    this.addRibbonIcon('git-fork', t('sidebar.title'), () => {
+    this.addRibbonIcon('bot', t('sidebar.title'), () => {
       void this.activateSidebarView();
     });
 

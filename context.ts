@@ -8,6 +8,7 @@
  * MVP 策略：只走直系祖先链，不处理跨分支交汇。
  */
 
+import { App, TFile } from 'obsidian';
 import { CanvasRuntimeNode, CanvasRuntimeView, ChatMessage, CanvasData, ChatNodeData } from './types';
 import type { CanvasTextData } from 'obsidian/canvas';
 import { t } from './locale';
@@ -69,7 +70,7 @@ export function findChildNodeIds(
 }
 
 // ============================================================
-// 节点查找
+// 节点查找与文本/Markdown/WikiLink 读取
 // ============================================================
 
 /**
@@ -100,7 +101,83 @@ export function findNodeById(
 }
 
 /**
- * 获取节点的文本内容
+ * Находит вики-ссылки вида [[ИмяЗаметки]] в тексте, читает файлы из Vault и подставляет их содержимое
+ */
+export async function resolveWikiLinksInText(app: App, text: string): Promise<string> {
+  const wikiLinkRegex = /\[\[([^\]\|#]+)(?:#[^\]\|]+)?(?:\|([^\]]+))?\]\]/g;
+  const matches = Array.from(text.matchAll(wikiLinkRegex));
+
+  if (matches.length === 0) return text;
+
+  const resolvedFiles = new Set<string>();
+  const appendBlocks: string[] = [];
+
+  for (const match of matches) {
+    const linkName = match[1]?.trim();
+    if (!linkName || resolvedFiles.has(linkName)) continue;
+    resolvedFiles.add(linkName);
+
+    let tFile = app.metadataCache.getFirstLinkpathDest(linkName, '');
+    if (!tFile) {
+      const allFiles = app.vault.getMarkdownFiles();
+      tFile = allFiles.find(f => f.basename.toLowerCase() === linkName.toLowerCase() || f.path.toLowerCase() === linkName.toLowerCase()) || null;
+    }
+
+    if (tFile instanceof TFile) {
+      try {
+        const fileContent = await app.vault.read(tFile);
+        appendBlocks.push(`\n\n--- [Справочный материал из [[${linkName}]]: ${tFile.name}] ---\n${fileContent}\n---`);
+      } catch {
+        // ignore read error
+      }
+    }
+  }
+
+  if (appendBlocks.length > 0) {
+    return text + appendBlocks.join('');
+  }
+
+  return text;
+}
+
+/**
+ * 获取节点的文本内容（支持 async 读取 Canvas 中的 file 类型节点及 [[Вики-ссылки]]）
+ */
+export async function getNodeTextAsync(app: App | undefined, node: CanvasRuntimeNode): Promise<string> {
+  let baseText = '';
+  const data = node.getData?.() as Record<string, any> | undefined;
+
+  // 1. 如果是 file 类型节点（Obsidian Canvas 原生 file 节点）
+  if (data?.type === 'file' || (node as any).file) {
+    const filePath = data?.file || (node as any).file?.path || (node as any).filePath;
+    if (filePath && app) {
+      const abstractFile = app.vault.getAbstractFileByPath(filePath);
+      if (abstractFile instanceof TFile) {
+        try {
+          const fileContent = await app.vault.read(abstractFile);
+          baseText = `--- [Содержимое файла заметки: ${abstractFile.name}] ---\n${fileContent}\n---`;
+        } catch {
+          baseText = `[Файл: ${filePath}]`;
+        }
+      }
+    }
+  }
+
+  if (!baseText) {
+    if (typeof node.text === 'string') baseText = node.text;
+    else baseText = data?.text ?? '';
+  }
+
+  // 2. 如果有 app，解析 [[Вики-ссылки]]
+  if (baseText && app) {
+    baseText = await resolveWikiLinksInText(app, baseText);
+  }
+
+  return baseText;
+}
+
+/**
+ * 获取节点的文本内容（同步版本）
  */
 export function getNodeText(node: CanvasRuntimeNode): string {
   if (typeof node.text === 'string') return node.text;
@@ -264,6 +341,49 @@ export function getAncestorChain(
  * - assistant 节点：最近 N 个发全文，更远截取前 M 字
  * - N 和 M 由设置控制
  */
+export async function buildContextFromChainAsync(
+  app: App | undefined,
+  canvas: CanvasRuntimeView,
+  chainNodeIds: string[],
+  recentFullCount: number = 3,
+  truncateChars: number = 500,
+): Promise<ChatMessage[]> {
+  const messages: ChatMessage[] = [];
+  let assistantSeen = 0;
+
+  for (let i = chainNodeIds.length - 1; i >= 0; i--) {
+    const node = findNodeById(canvas, chainNodeIds[i]);
+    if (!node) continue;
+
+    let text = (await getNodeTextAsync(app, node)).trim();
+    if (!text) continue;
+    if (text === 'Loading...' || text === t('common.thinking')) continue;
+
+    let metaRole = getNodeRole(node);
+    if (!metaRole) {
+      metaRole = 'user';
+      setNodeRole(node, 'user');
+    }
+    if (metaRole !== 'user' && metaRole !== 'assistant') {
+      continue;
+    }
+
+    let cleanText = text;
+    if (metaRole === 'assistant') {
+      cleanText = cleanText.replace(/^>\s*[^\n]*\**[^\n]*\*\*\s*\n\n/, '').trim();
+      assistantSeen++;
+      if (assistantSeen > recentFullCount && cleanText.length > truncateChars) {
+        cleanText = cleanText.substring(0, truncateChars) + t('export.truncated');
+      }
+    }
+
+    messages.push({ role: metaRole, content: cleanText });
+  }
+
+  messages.reverse();
+  return messages;
+}
+
 export function buildContextFromChain(
   canvas: CanvasRuntimeView,
   chainNodeIds: string[],
@@ -310,6 +430,39 @@ export function buildContextFromChain(
 
   // messages 是倒序的，反转为正序（从根到当前）
   messages.reverse();
+
+  return messages;
+}
+
+export async function buildBranchContextAsync(
+  app: App | undefined,
+  canvas: CanvasRuntimeView,
+  sourceNodeId: string,
+  branchDirection: string,
+  systemPrompt?: string,
+  recentFullCount?: number,
+  truncateChars?: number,
+): Promise<ChatMessage[]> {
+  const messages: ChatMessage[] = [];
+
+  if (systemPrompt) {
+    messages.push({ role: 'system', content: systemPrompt });
+  }
+
+  const chain = getAncestorChain(canvas, sourceNodeId);
+  const historyMessages = await buildContextFromChainAsync(app, canvas, chain, recentFullCount, truncateChars);
+  messages.push(...historyMessages);
+
+  if (branchDirection) {
+    let resolvedDirection = branchDirection;
+    if (app) {
+      resolvedDirection = await resolveWikiLinksInText(app, branchDirection);
+    }
+    messages.push({
+      role: 'user',
+      content: resolvedDirection,
+    });
+  }
 
   return messages;
 }
