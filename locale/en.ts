@@ -20,6 +20,12 @@ export const en: Record<string, string> = {
   'menu.exportHTML': '🌐 Export interactive HTML',
   'menu.replay': '▶️ Replay',
   'menu.mergeN': '🔀 Merge {n} branches',
+  'menu.createDigest': '📚 Create AI Digest',
+
+  // ── Source Digest ──
+  'digest.prompt': 'Read the following material and create a concise, structured summary (3-5 key takeaways and main facts). Be precise and clear:\n\n{text}',
+  'digest.edgeLabel': '📚 Summary',
+  'digest.noticeSuccess': '✅ AI summary created',
 
   // ── Branch modal ──
   'branch.title': 'Branch from here',

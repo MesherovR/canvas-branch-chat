@@ -20,6 +20,12 @@ export const zh: Record<string, string> = {
   'menu.exportHTML': '🌐 导出交互式 HTML',
   'menu.replay': '▶️ 回放对话',
   'menu.mergeN': '🔀 合并 {n} 个分支',
+  'menu.createDigest': '📚 生成 AI 知识摘要',
+
+  // ── 知识摘要 ──
+  'digest.prompt': '请阅读以下内容并生成一份结构化的简明摘要（3-5 个核心要点和关键事实），保持精准简洁：\n\n{text}',
+  'digest.edgeLabel': '📚 摘要',
+  'digest.noticeSuccess': '✅ AI 摘要生成完成',
 
   // ── 分叉弹窗 ──
   'branch.title': '从此处分叉',

@@ -114,11 +114,18 @@ export default class CanvasBranchExtension {
       item.onClick(() => this.continueChat(node, cv));
     });
 
-    // 直接提交到 AI（不带上下文）
+    // 直接提交到 AI
     menu.addItem((item: MenuItem) => {
       item.setTitle(t('menu.submitAI'));
       item.setIcon('bot');
       item.onClick(() => this.submitToAi(node, cv));
+    });
+
+    // 📚 Создать ИИ-конспект источника
+    menu.addItem((item: MenuItem) => {
+      item.setTitle(t('menu.createDigest'));
+      item.setIcon('book-open');
+      item.onClick(() => void this.createNodeDigest(node, cv));
     });
 
     // P1 #9: 导出对话树
@@ -532,6 +539,79 @@ export default class CanvasBranchExtension {
     }
 
     canvas.requestSave();
+  }
+
+  // ============================================================
+  // 📚 Создать ИИ-конспект источника (Create AI Digest)
+  // ============================================================
+
+  private async createNodeDigest(
+    sourceNode: CanvasRuntimeNode,
+    canvas: CanvasRuntimeView
+  ) {
+    const mk = this.getModelAndKey();
+    if (!mk) return;
+    const { model, apiKey } = mk;
+
+    // 1. Read node content (supports text nodes and file note nodes)
+    const { getNodeTextAsync } = await import('./context');
+    const sourceText = (await getNodeTextAsync(this.plugin.app, sourceNode)).trim();
+    if (!sourceText) {
+      new Notice(t('notice.emptyContent'));
+      return;
+    }
+
+    const digestColor = '#27AE60'; // Emerald green for Digest cards
+
+    // 2. Create Digest Card next to source node
+    const digestNode = canvas.createTextNode({
+      pos: {
+        x: sourceNode.x + sourceNode.width + 80,
+        y: sourceNode.y,
+      },
+      text: t('common.thinking'),
+      size: { width: sourceNode.width, height: sourceNode.height },
+      focus: false,
+    });
+    setNodeRole(digestNode, 'assistant');
+    setNodeColor(digestNode, digestColor);
+    setNodeMetadata(digestNode, { chatBranchColor: digestColor, isDigest: true });
+
+    this.addEdge(canvas, sourceNode.id, digestNode.id, 'right', 'left', t('digest.edgeLabel'), digestColor);
+
+    // 3. Build Prompt
+    const customInstructions = this.plugin.settings.getSettings().customInstructions;
+    const messages: ChatMessage[] = [];
+    const sysPrompt = this.buildSystemPrompt(model.systemPrompt || customInstructions);
+    if (sysPrompt) {
+      messages.push({ role: 'system', content: sysPrompt });
+    }
+
+    messages.push({
+      role: 'user',
+      content: t('digest.prompt', { text: sourceText }),
+    });
+
+    // 4. Stream chat into digestNode
+    const baseUrl = this.plugin.settings.resolveBaseUrl(model);
+    const provider = createProvider(model, apiKey, baseUrl);
+    let fullText = '';
+
+    try {
+      await provider.streamChat(messages, (token: string) => {
+        fullText += token;
+        digestNode.setText(fullText);
+        this.autoFitHeight(digestNode);
+      });
+      digestNode.setText(fullText);
+      this.setNodeSummary(digestNode, fullText, model);
+      canvas.requestSave();
+      new Notice(t('digest.noticeSuccess'));
+    } catch (error) {
+      console.error('Digest creation error:', error);
+      digestNode.setText(`❌ ${error}`);
+      canvas.requestSave();
+    }
   }
 
   // ============================================================
