@@ -546,3 +546,143 @@
   border-radius: 8px;
   cursor: pointer;
 }
+
+/* ============================================================ */
+/* 💬 Лента диалога в боковой панели                             */
+/* ============================================================ */
+
+.sidebar-chat-thread {
+  flex: 1;
+  min-height: 220px;
+  max-height: 48vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--background-secondary-alt);
+  border: 1px solid var(--background-modifier-border);
+  margin-bottom: 10px;
+}
+
+.sidebar-thread-empty {
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.85em;
+  padding: 30px 10px;
+}
+
+.sidebar-msg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 0.88em;
+  line-height: 1.45;
+  word-break: break-word;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+  border: 1px solid var(--background-modifier-border);
+  transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.sidebar-msg-card.is-user {
+  background-color: var(--background-primary);
+  border: 1px solid var(--interactive-accent);
+  border-left: 5px solid var(--interactive-accent);
+  align-self: flex-end;
+  width: 92%;
+}
+
+.sidebar-msg-card.is-assistant {
+  background-color: var(--background-secondary);
+  border: 1px solid var(--color-blue, #4A90D9);
+  border-left: 5px solid var(--color-blue, #4A90D9);
+  align-self: flex-start;
+  width: 96%;
+}
+
+.sidebar-msg-card.is-digest {
+  background-color: var(--background-secondary);
+  border: 1px solid #27AE60;
+  border-left: 5px solid #27AE60;
+  align-self: flex-start;
+  width: 96%;
+}
+
+.sidebar-msg-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78em;
+  font-weight: 600;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding-bottom: 3px;
+  margin-bottom: 3px;
+}
+
+.sidebar-msg-role {
+  color: var(--text-normal);
+}
+
+.sidebar-msg-model {
+  font-size: 0.88em;
+  opacity: 0.8;
+  background: var(--background-modifier-hover);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.sidebar-msg-body {
+  color: var(--text-normal);
+  line-height: 1.5;
+  font-size: 0.93em;
+}
+
+.sidebar-msg-body p {
+  margin: 0 0 6px 0;
+}
+
+.sidebar-msg-body p:last-child {
+  margin-bottom: 0;
+}
+
+.sidebar-msg-body ul,
+.sidebar-msg-body ol {
+  padding-left: 18px;
+  margin: 4px 0 6px 0;
+}
+
+.sidebar-msg-body li {
+  margin-bottom: 3px;
+}
+
+.sidebar-msg-body h1,
+.sidebar-msg-body h2,
+.sidebar-msg-body h3,
+.sidebar-msg-body h4 {
+  margin: 8px 0 4px 0;
+  font-size: 1.02em;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.sidebar-msg-body code {
+  background: var(--background-primary-alt);
+  padding: 2px 5px;
+  border-radius: 4px;
+  font-family: var(--font-monospace);
+  font-size: 0.88em;
+}
+
+.sidebar-msg-body pre {
+  background: var(--background-primary-alt);
+  padding: 8px;
+  border-radius: 6px;
+  overflow-x: auto;
+  font-family: var(--font-monospace);
+  margin: 6px 0;
+  border: 1px solid var(--background-modifier-border);
+}
