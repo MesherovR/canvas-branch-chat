@@ -293,6 +293,7 @@ export default class CanvasBranchExtension {
         this.plugin.settings.getContextRecentFull(),
         this.plugin.settings.getContextTruncateChars(),
         model,
+        this.plugin.settings.getContextFilterMode(),
       );
 
       return { answerNode, messages, model, apiKey };
@@ -423,7 +424,7 @@ export default class CanvasBranchExtension {
           this.addEdge(canvas, userNode.id, answerNode.id, 'bottom', 'top', undefined, branchColor);
 
           // 3. 构建上下文（从 user 节点向上遍历）
-          // P2 #15: 分级压缩
+          const sysPrompt = this.buildSystemPrompt(model.systemPrompt || customInstructions);
           const chain = getAncestorChain(canvas, userNode.id);
           const historyMessages = await buildContextFromChainAsync(
             this.plugin.app,
@@ -432,10 +433,10 @@ export default class CanvasBranchExtension {
             this.plugin.settings.getContextRecentFull(),
             this.plugin.settings.getContextTruncateChars(),
             model,
+            { systemPrompt: sysPrompt, filterMode: this.plugin.settings.getContextFilterMode() },
           );
 
           const messages: ChatMessage[] = [];
-          const sysPrompt = this.buildSystemPrompt(model.systemPrompt || customInstructions);
           if (sysPrompt) {
             messages.push({ role: 'system', content: sysPrompt });
           }
@@ -521,6 +522,7 @@ export default class CanvasBranchExtension {
       this.plugin.settings.getContextRecentFull(),
       this.plugin.settings.getContextTruncateChars(),
       model,
+      { systemPrompt: sysPrompt, filterMode: this.plugin.settings.getContextFilterMode() },
     );
     messages.push(...historyMessages);
 
@@ -742,6 +744,8 @@ export default class CanvasBranchExtension {
       chain,
       this.plugin.settings.getContextRecentFull(),
       this.plugin.settings.getContextTruncateChars(),
+      model,
+      { systemPrompt: this.buildSystemPrompt(model.systemPrompt || customInstructions), filterMode: this.plugin.settings.getContextFilterMode() },
     );
 
     const messages: ChatMessage[] = [];

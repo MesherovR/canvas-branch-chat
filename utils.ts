@@ -100,3 +100,29 @@ export function truncateText(text: string, maxLength: number = 50): string {
   if (text.length <= maxLength) return text;
   return text.slice(0, maxLength) + '...';
 }
+
+// ============================================================
+// Оценка токенов (для бюджета контекстного окна)
+// ============================================================
+
+/**
+ * Приближённая оценка количества токенов без токенизатора.
+ * CJK ~1 токен/символ, кириллица ~3 символа/токен, латиница ~4 символа/токен.
+ * Погрешность компенсируется маржой в бюджете.
+ */
+export function estimateTokens(text: string): number {
+  if (!text) return 0;
+  let tokens = 0;
+  let otherChars = 0;
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp >= 0x4e00 && cp <= 0x9fff) {
+      tokens += 1;
+    } else if (cp >= 0x0400 && cp <= 0x04ff) {
+      otherChars += 1 / 3;
+    } else {
+      otherChars += 1 / 4;
+    }
+  }
+  return Math.ceil(tokens + otherChars);
+}

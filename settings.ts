@@ -282,6 +282,11 @@ export default class SettingsManager {
     return this.settings.contextTruncateChars ?? 500;
   }
 
+  /** Режим семантической фильтрации узлов диалога */
+  getContextFilterMode(): 'always' | 'budget' | 'off' {
+    return this.settings.contextFilterMode ?? 'always';
+  }
+
   /** P2 #15: 摘要引导开关 */
   getSummaryGuidance(): boolean {
     return this.settings.summaryGuidance ?? true;
@@ -456,6 +461,22 @@ class SettingsTab extends PluginSettingTab {
           .setValue(this.manager.getSummaryGuidance())
           .onChange((value) => {
             void this.manager.setSettings({ summaryGuidance: value });
+          });
+      });
+
+    new Setting(containerEl)
+      .setName(t('settings.filterMode'))
+      .setDesc(t('settings.filterModeDesc'))
+      .addDropdown((dropdown) => {
+        dropdown
+          .addOptions({
+            always: t('settings.filterModeAlways'),
+            budget: t('settings.filterModeBudget'),
+            off: t('settings.filterModeOff'),
+          })
+          .setValue(this.manager.getContextFilterMode())
+          .onChange((value) => {
+            void this.manager.setSettings({ contextFilterMode: value as 'always' | 'budget' | 'off' });
           });
       });
   }
@@ -693,6 +714,23 @@ class SettingsTab extends PluginSettingTab {
           const num = parseInt(value);
           if (!isNaN(num) && num > 0) {
             void this.manager.updateModel(model.id, { maxTokens: num });
+          }
+        });
+      });
+
+    // Context Window
+    new Setting(body)
+      .setName(t('settings.contextWindow'))
+      .setDesc(t('settings.contextWindowDesc'))
+      .addText((text) => {
+        text.setPlaceholder('8192');
+        text.setValue(model.contextWindow ? String(model.contextWindow) : '');
+        text.onChange((value) => {
+          const num = parseInt(value);
+          if (!value.trim()) {
+            void this.manager.updateModel(model.id, { contextWindow: undefined });
+          } else if (!isNaN(num) && num > 0) {
+            void this.manager.updateModel(model.id, { contextWindow: num });
           }
         });
       });

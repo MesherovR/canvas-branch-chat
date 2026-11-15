@@ -86,6 +86,11 @@ export const ru: Record<string, string> = {
   'settings.truncateCharsDesc': 'Ответы ИИ дальше N обрезаются до первых M символов',
   'settings.summaryGuide': 'Пирамидальное подведение итогов',
   'settings.summaryGuideDesc': 'Просить ИИ сначала делать краткий вывод, затем раскрывать детали. Помогает сохранить суть при обрезке.',
+  'settings.filterMode': 'Семантическая фильтрация диалога',
+  'settings.filterModeDesc': 'Оценивать ценность каждого узла для текущего запроса. Нерелевантные ходы заменяются краткой сводкой. Последние 2 узла всегда сохраняются.',
+  'settings.filterModeAlways': 'Всегда (для локальных LLM)',
+  'settings.filterModeBudget': 'Только при нехватке окна',
+  'settings.filterModeOff': 'Выключена',
   'settings.alias': 'Псевдоним',
   'settings.aliasDesc': 'Отображаемое имя (например, «Аналитик», «Адвокат дьявола»)',
   'settings.provider': 'Провайдер',
@@ -112,6 +117,8 @@ export const ru: Record<string, string> = {
   'settings.temperature': 'Температура (Temperature)',
   'settings.temperatureDesc': '0 = точный, 2 = творческий (по умолчанию 0.7)',
   'settings.maxTokens': 'Макс. токенов (Max Tokens)',
+  'settings.contextWindow': 'Окно контекста (токены)',
+  'settings.contextWindowDesc': 'Размер контекстного окна модели. История ужимается так, чтобы окно − Max Tokens − 10% маржи не превышалось. Пусто = без ограничения. Для локальных LLM: 4096 / 8192 / 16384.',
   'settings.defaultBadge': ' ⭐По умолчанию',
   'settings.setDefault': 'Сделать по умолчанию',
   'settings.newModel': 'Новая модель',
@@ -189,6 +196,10 @@ export const ru: Record<string, string> = {
   'exportHTML.exportBtn': '📥 Экспортировать',
 
   'export.truncated': '\n\n[... обрезано ...]',
+  'context.droppedTurn': '⚠ опущен фрагмент диалога',
+  'context.tableDropped': '📊 таблица из {n} строк не влезла в окно контекста',
+  'context.budgetApplied': '🗜 Контекст ужат до окна: ~{used} из {budget} токенов, сведено узлов: {dropped}',
+  'context.budgetImpossible': '⚠️ Системный промпт и запрос уже превышают окно контекста. Увеличьте окно модели или сократите запрос.',
 
   // ── Навыки (Skills) ──
   'skill.placeholder': 'Введите имя навыка для поиска...',

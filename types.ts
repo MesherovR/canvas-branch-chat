@@ -244,6 +244,8 @@ export interface ModelConfig {
   temperature?: number;
   /** Max tokens（默认 4096） */
   maxTokens?: number;
+  /** Размер контекстного окна модели в токенах (для локальных LLM). 0/undefined = без ограничения */
+  contextWindow?: number;
   /** Provider 执行模式：'openai' = OpenAI 兼容 HTTP API（默认），'claude-cli' = 本地 Claude Code CLI */
   providerType?: ProviderType;
   /** 测试连接后拉取到的可用模型列表（运行时缓存，不持久化） */
@@ -347,6 +349,8 @@ export interface PluginSettingsV2 {
   contextTruncateChars?: number;
   /** P2 #15: system prompt 摘要引导开关 */
   summaryGuidance?: boolean;
+  /** Режим семантической фильтрации узлов диалога: всегда / только при нехватке бюджета / выключена */
+  contextFilterMode?: 'always' | 'budget' | 'off';
 
   /** 界面语言（'auto' = 跟随系统） */
   language?: 'auto' | 'zh' | 'en' | 'ru';

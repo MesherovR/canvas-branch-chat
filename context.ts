@@ -1,29 +1,31 @@
 /**
- * context.ts — 对话树遍历 + 上下文构建
+ * context.ts — Обход дерева диалогов + построение контекста
  *
- * 核心能力：
- * 1. 沿直系祖先链向上遍历（从当前节点沿 edge 逐级追溯父节点）
- * 2. 收集祖先链上的对话内容，按时间顺序构建 messages 数组
+ * Основные возможности:
+ * 1. Восхождение по цепочке прямых предков (от текущего узла по ребрам к родительским)
+ * 2. Сбор диалогового содержимого цепочки предков, построение массива сообщений в хронологическом порядке
  *
- * MVP 策略：只走直系祖先链，不处理跨分支交汇。
+ * Стратегия MVP: только прямой предок, без обработки пересечений между ветками.
  */
 
 import { App, TFile, Notice } from 'obsidian';
 import { CanvasRuntimeNode, CanvasRuntimeView, ChatMessage, CanvasData, ChatNodeData, ModelConfig } from './types';
 import type { CanvasTextData } from 'obsidian/canvas';
 import { createProvider } from './providers';
+import { estimateTokens, truncateText } from './utils';
 import { t } from './locale';
 
 // ============================================================
-// Canvas 边查找
+// Поиск рёбер Canvas
 // ============================================================
 
 /**
- * 查找给定节点的父节点 ID
+ * Находит ID родительского узла для данного узла в Canvas.
  *
- * 当节点有多条入边时，按以下优先级选择"对话父节点"：
- * 1. 角色交替正确（user←assistant, assistant←user）
- * 2. 都不匹配时 fallback 到第一个入边
+ * Алгоритм выбора родительского узла при наличии нескольких входящих рёбер:
+ * 1. Сначала ищется родитель с правильной ролью (user ← assistant, assistant ← user)
+ *    — это обеспечивает корректную последовательность диалога.
+ * 2. Если подходящего родителя по роли не найдено, возвращается первый из всех родителей.
  */
 export function findParentNodeId(
   canvas: CanvasRuntimeView,
@@ -31,7 +33,7 @@ export function findParentNodeId(
 ): string | null {
   const data: CanvasData = canvas.getData();
 
-  // 收集所有入边的 fromNode
+  // Собираем все входящие рёбра (fromNode)
   const parentIds: string[] = [];
   for (const edge of data.edges) {
     if (edge.toNode === nodeId) {
@@ -42,23 +44,23 @@ export function findParentNodeId(
   if (parentIds.length === 0) return null;
   if (parentIds.length === 1) return parentIds[0];
 
-  // 多入边：优先选角色交替正确的父节点
+  // Много входящих рёбер: приоритет у родителя с правильной чередованной ролью
   const childRole = getNodeRole(findNodeById(canvas, nodeId)!);
   for (const pid of parentIds) {
     const parentNode = findNodeById(canvas, pid);
     if (!parentNode) continue;
     const parentRole = getNodeRole(parentNode);
-    // user 的父应为 assistant，assistant 的父应为 user
+    // родитель user должен быть assistant, родитель assistant должен быть user
     if (childRole === 'user' && parentRole === 'assistant') return pid;
     if (childRole === 'assistant' && parentRole === 'user') return pid;
   }
 
-  // fallback: 第一个入边
+  // Fallback: первый входящий ребро
   return parentIds[0];
 }
 
 /**
- * 查找给定节点的所有直接子节点 ID
+ * Находит все прямые дочерние узлы для данного узла в Canvas.
  */
 export function findChildNodeIds(
   canvas: CanvasRuntimeView,
@@ -71,30 +73,32 @@ export function findChildNodeIds(
 }
 
 // ============================================================
-// 节点查找与文本/Markdown/WikiLink 读取
+/**
+ * Поиск узлов и чтение текста/Markdown/WikiLink
+ */
 // ============================================================
 
 /**
- * 在 Canvas 中按 ID 查找节点（运行时对象）
+ * Поиск узла в Canvas по ID (объект времени выполнения).
  *
- * Obsidian Canvas 内部维护 nodes 字典，
- * 但公开 API 没有 getById。我们通过 nodes 属性访问。
+ * Obsidian Canvas хранит узлы во внутреннем словаре, но публичный API не предоставляет getById.
+ * Мы используем свойство nodes для доступа к нему.
  */
 export function findNodeById(
   canvas: CanvasRuntimeView,
   nodeId: string
 ): CanvasRuntimeNode | null {
-  // Obsidian Canvas 内部有 nodes 字典（Map 或对象）
+  // Obsidian Canvas хранит узлы во внутреннем словаре (Map или объект)
   const internalCanvas = canvas as unknown as {
     nodes?: Map<string, CanvasRuntimeNode> | Record<string, CanvasRuntimeNode>;
     _nodes?: Map<string, CanvasRuntimeNode> | Record<string, CanvasRuntimeNode>;
   };
   
-  // 尝试多种可能的内部属性名
+  // Попробуем несколько вариантов внутренних имён свойств
   const nodesMap = internalCanvas.nodes ?? internalCanvas._nodes;
   if (!nodesMap) return null;
 
-  // Map 或 Object
+  // Map или объект
   if (nodesMap instanceof Map) {
     return nodesMap.get(nodeId) ?? null;
   }
@@ -248,9 +252,7 @@ export async function resolveWikiLinksInText(
   return text + appendBlocks.join('');
 }
 
-/**
- * 获取节点的文本内容（支持 async 读取 Canvas 中的 file 类型节点及 [[Вики-ссылки]]）
- */
+// Получает текстовое содержимое узла (поддерживает асинхронное чтение узлов типа 'file' в Canvas и [[Вики-ссылки]])
 export async function getNodeTextAsync(
   app: App | undefined,
   node: CanvasRuntimeNode,
@@ -288,9 +290,7 @@ export async function getNodeTextAsync(
   return baseText;
 }
 
-/**
- * 获取节点的文本内容（同步版本）
- */
+// Получает текстовое содержимое узла (синхронная версия)
 export function getNodeText(node: CanvasRuntimeNode): string {
   if (typeof node.text === 'string') return node.text;
   
@@ -300,7 +300,7 @@ export function getNodeText(node: CanvasRuntimeNode): string {
 }
 
 // ============================================================
-// 角色元数据读写
+// Чтение и запись метаданных роли
 // ============================================================
 
 /**
@@ -441,6 +441,131 @@ export function getAncestorChain(
 // 上下文构建
 // ============================================================
 
+// ============================================================
+// Токенный бюджет: разбиение на блоки и укладка контекста
+// ============================================================
+
+interface MarkdownBlock {
+  text: string;
+  isTable: boolean;
+  rows: number;
+}
+
+/**
+ * Разбивает markdown на атомарные блоки: абзацы, таблицы, code fences.
+ * Таблица (последовательность строк, начинающихся с |) — один блок,
+ * чтобы при сжатии не разорвать её посередине.
+ */
+export function splitMarkdownBlocks(text: string): MarkdownBlock[] {
+  const lines = text.split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let current: string[] = [];
+  let currentIsTable = false;
+  let inCode = false;
+
+  const flush = () => {
+    if (current.length === 0) return;
+    blocks.push({
+      text: current.join('\n'),
+      isTable: currentIsTable,
+      rows: currentIsTable ? current.length : 0,
+    });
+    current = [];
+    currentIsTable = false;
+  };
+
+  for (const line of lines) {
+    if (line.trim().startsWith('```')) {
+      if (inCode) {
+        current.push(line);
+        flush();
+        inCode = false;
+      } else {
+        flush();
+        current.push(line);
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) {
+      current.push(line);
+      continue;
+    }
+    const isTableLine = line.trim().startsWith('|');
+    if (isTableLine !== currentIsTable) flush();
+    if (!line.trim() && !isTableLine) {
+      flush();
+      continue;
+    }
+    currentIsTable = isTableLine;
+    current.push(line);
+  }
+  flush();
+  return blocks;
+}
+
+/**
+ * Сжимает текст до бюджета токенов по целым блокам.
+ * Таблица либо входит целиком, либо заменяется плейсхолдером с числом строк —
+ * половина таблицы для выводов по данным хуже, чем явная пометка об её отсутствии.
+ */
+export function shrinkTextToBudget(text: string, budgetTokens: number): string {
+  if (estimateTokens(text) <= budgetTokens) return text;
+  const blocks = splitMarkdownBlocks(text);
+  const kept: string[] = [];
+  let used = 0;
+
+  for (const block of blocks) {
+    const blockTokens = estimateTokens(block.text);
+    if (used + blockTokens <= budgetTokens) {
+      kept.push(block.text);
+      used += blockTokens;
+      continue;
+    }
+    if (block.isTable) {
+      const placeholder = `[${t('context.tableDropped', { n: block.rows })}]`;
+      const placeholderTokens = estimateTokens(placeholder);
+      if (used + placeholderTokens <= budgetTokens) {
+        kept.push(placeholder);
+        used += placeholderTokens;
+      }
+      continue;
+    }
+    break;
+  }
+
+  if (kept.length === 0) return t('export.truncated').trim();
+  return kept.join('\n\n') + t('export.truncated');
+}
+
+/** Доля ключевых слов запроса, встречающихся в тексте узла (0..1) */
+function relevanceScore(queryKeywords: Set<string>, text: string): number {
+  if (queryKeywords.size === 0) return 1;
+  const nodeKeywords = extractKeywords(text.substring(0, 1500));
+  let match = 0;
+  for (const word of queryKeywords) {
+    if (nodeKeywords.has(word)) match++;
+  }
+  return match / queryKeywords.size;
+}
+
+/** Узел цепочки с метаданными для семантического отбора и укладки в бюджет */
+interface ChainEntry {
+  role: 'user' | 'assistant';
+  text: string;
+  summary: string;
+  score: number;
+  protected: boolean;
+  tokens: number;
+}
+
+/** Дополнительные параметры бюджета: что уже занято системным промптом и текущим запросом */
+export interface ContextOverhead {
+  systemPrompt?: string;
+  tailQuery?: string;
+  filterMode?: 'always' | 'budget' | 'off';
+}
+
 /**
  * 从祖先链构建对话消息列表
  *
@@ -448,10 +573,15 @@ export function getAncestorChain(
  * 1. 节点元数据 chatRole（准确，创建时写入）
  * 2. 奇偶交替 fallback（兼容无元数据的老节点）
  *
- * P2 #15: 分级压缩
- * - user 节点：永远发全文
- * - assistant 节点：最近 N 个发全文，更远截取前 M 字
- * - N 和 M 由设置控制
+ * Слои сжатия (по нарастанию):
+ * 1. Символьная обрезка старых assistant-узлов (P2 #15, recentFullCount/truncateChars)
+ * 2. Семантический отбор: нерелевантные запросу узлы диалога заменяются
+ *    плейсхолдером со сводкой (filterMode: always / budget / off).
+ *    Последние 2 узла цепочки защищены — нить текущего диалога не рвётся.
+ * 3. Токенный бюджет (modelConfig.contextWindow): бюджет истории =
+ *    окно − maxTokens(ответ) − 10% маржа − системный промпт − текущий запрос.
+ *    Жертвуем сначала наименее релевантным, таблицы атомарны.
+ *    Сходимость гарантирована: каждая итерация строго уменьшает размер.
  */
 export async function buildContextFromChainAsync(
   app: App | undefined,
@@ -460,9 +590,9 @@ export async function buildContextFromChainAsync(
   recentFullCount: number = 3,
   truncateChars: number = 500,
   modelConfig?: ModelConfig,
+  overhead: ContextOverhead = {},
 ): Promise<ChatMessage[]> {
-  const messages: ChatMessage[] = [];
-  let assistantSeen = 0;
+  const filterMode = overhead.filterMode ?? 'always';
 
   // 1. Извлекаем главный текст вопроса пользователя (последнее текстовое сообщение)
   let queryText = '';
@@ -491,7 +621,7 @@ export async function buildContextFromChainAsync(
     }
   }
 
-  // 3. Двухуровневая фильтрация (JS + Микро-LLM)
+  // 3. Двухуровневая фильтрация источников (JS + Микро-LLM)
   let excludedNodeIds = new Set<string>();
   if (knowledgeCandidates.length > 1 && queryText) {
     const selected = await filterCandidatesAsync(app, modelConfig, queryText, knowledgeCandidates);
@@ -499,10 +629,14 @@ export async function buildContextFromChainAsync(
     excludedNodeIds = new Set(knowledgeCandidates.filter(k => !selectedIds.has(k.id)).map(k => k.id));
   }
 
-  // 4. Сборка итоговых сообщений без отфильтрованных нерелевантных узлов
+  // 4. Сборка записей цепочки (от новых к старым)
+  const queryKeywords = extractKeywords(queryText);
+  const entries: ChainEntry[] = [];
+  let assistantSeen = 0;
+
   for (let i = chainNodeIds.length - 1; i >= 0; i--) {
     const nodeId = chainNodeIds[i];
-    if (excludedNodeIds.has(nodeId)) continue; // Отсекаем нерелевантную справку!
+    if (excludedNodeIds.has(nodeId)) continue;
 
     const node = findNodeById(canvas, nodeId);
     if (!node) continue;
@@ -516,9 +650,7 @@ export async function buildContextFromChainAsync(
       metaRole = 'user';
       setNodeRole(node, 'user');
     }
-    if (metaRole !== 'user' && metaRole !== 'assistant') {
-      continue;
-    }
+    if (metaRole !== 'user' && metaRole !== 'assistant') continue;
 
     let cleanText = text;
     if (metaRole === 'assistant') {
@@ -529,11 +661,91 @@ export async function buildContextFromChainAsync(
       }
     }
 
-    messages.push({ role: metaRole, content: cleanText });
+    const summary = (node.getData?.() as ChatNodeData | undefined)?.chatSummary
+      || truncateText(cleanText.replace(/\s+/g, ' '), 80);
+
+    entries.push({
+      role: metaRole,
+      text: cleanText,
+      summary,
+      score: relevanceScore(queryKeywords, cleanText),
+      protected: i >= chainNodeIds.length - 2,
+      tokens: estimateTokens(cleanText),
+    });
   }
 
-  messages.reverse();
-  return messages;
+  // 5. Семантический отбор узлов диалога: нерелевантные → плейсхолдер со сводкой
+  const contextWindow = modelConfig?.contextWindow ?? 0;
+  const reserveTokens = (modelConfig?.maxTokens ?? 4096) + Math.ceil(contextWindow * 0.1);
+  const overheadTokens = estimateTokens(overhead.systemPrompt ?? '') + estimateTokens(overhead.tailQuery ?? '');
+  const historyBudget = contextWindow > 0 ? contextWindow - reserveTokens - overheadTokens : 0;
+
+  const totalTokens = () => entries.reduce((sum, e) => sum + e.tokens, 0);
+  const setEntryText = (entry: ChainEntry, text: string) => {
+    entry.text = text;
+    entry.tokens = estimateTokens(text);
+  };
+  const placeholderFor = (entry: ChainEntry) => `[${t('context.droppedTurn')}: «${entry.summary}»]`;
+
+  if (filterMode !== 'off' && queryText) {
+    const candidates = entries.filter(e => !e.protected);
+    const overBudget = historyBudget > 0 && totalTokens() > historyBudget;
+    const shouldFilter = filterMode === 'always' || (filterMode === 'budget' && overBudget);
+
+    if (shouldFilter && candidates.length >= 2) {
+      const selected = await filterCandidatesAsync(
+        app,
+        modelConfig,
+        queryText,
+        candidates.map((e, idx) => ({ id: idx, name: e.summary, content: e.text })),
+      );
+      const selectedIds = new Set(selected.map(s => s.id));
+      for (const entry of candidates) {
+        const idx = candidates.indexOf(entry);
+        if (!selectedIds.has(idx)) {
+          setEntryText(entry, placeholderFor(entry));
+        }
+      }
+    }
+  }
+
+  // 6. Укладка в токенный бюджет (только если задан contextWindow)
+  if (contextWindow > 0) {
+    if (historyBudget <= 0) {
+      new Notice(t('context.budgetImpossible'));
+      return [];
+    }
+
+    if (totalTokens() > historyBudget) {
+      // 6a. Жертвуем сначала наименее релевантными незащищёнными узлами
+      const droppable = entries
+        .map((entry, idx) => ({ entry, idx }))
+        .filter(x => !x.entry.protected)
+        .sort((a, b) => a.entry.score - b.entry.score || b.idx - a.idx);
+
+      let droppedCount = 0;
+      for (const { entry } of droppable) {
+        if (totalTokens() <= historyBudget) break;
+        if (entry.text === placeholderFor(entry)) continue;
+        setEntryText(entry, placeholderFor(entry));
+        droppedCount++;
+      }
+
+      // 6b. Если всё ещё не влезает — блочное сжатие от старых к новым
+      for (let i = entries.length - 1; i >= 0 && totalTokens() > historyBudget; i--) {
+        const entry = entries[i];
+        const excess = totalTokens() - historyBudget;
+        const target = Math.max(64, entry.tokens - excess);
+        setEntryText(entry, shrinkTextToBudget(entry.text, target));
+      }
+
+      new Notice(t('context.budgetApplied', { used: totalTokens(), budget: historyBudget, dropped: droppedCount }));
+    }
+  }
+
+  // entries 是倒序的，反转为正序（从根到当前）
+  entries.reverse();
+  return entries.map(e => ({ role: e.role, content: e.text }));
 }
 
 export function buildContextFromChain(
@@ -595,6 +807,7 @@ export async function buildBranchContextAsync(
   recentFullCount?: number,
   truncateChars?: number,
   modelConfig?: ModelConfig,
+  filterMode: 'always' | 'budget' | 'off' = 'always',
 ): Promise<ChatMessage[]> {
   const messages: ChatMessage[] = [];
 
@@ -602,15 +815,21 @@ export async function buildBranchContextAsync(
     messages.push({ role: 'system', content: systemPrompt });
   }
 
+  // Направление разрешаем заранее: его токены учитываются в бюджете истории
+  let resolvedDirection = branchDirection;
+  if (branchDirection && app) {
+    resolvedDirection = await resolveWikiLinksInText(app, branchDirection, modelConfig);
+  }
+
   const chain = getAncestorChain(canvas, sourceNodeId);
-  const historyMessages = await buildContextFromChainAsync(app, canvas, chain, recentFullCount, truncateChars, modelConfig);
+  const historyMessages = await buildContextFromChainAsync(app, canvas, chain, recentFullCount, truncateChars, modelConfig, {
+    systemPrompt,
+    tailQuery: resolvedDirection,
+    filterMode,
+  });
   messages.push(...historyMessages);
 
-  if (branchDirection) {
-    let resolvedDirection = branchDirection;
-    if (app) {
-      resolvedDirection = await resolveWikiLinksInText(app, branchDirection, modelConfig);
-    }
+  if (resolvedDirection) {
     messages.push({
       role: 'user',
       content: resolvedDirection,
