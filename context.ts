@@ -745,7 +745,17 @@ export async function buildContextFromChainAsync(
 
   // entries 是倒序的，反转为正序（从根到当前）
   entries.reverse();
-  return entries.map(e => ({ role: e.role, content: e.text }));
+  const result = entries.map(e => ({ role: e.role, content: e.text }));
+
+  if (contextWindow > 0) {
+    console.debug('[BranchChat] итоговый контекст', {
+      historyBudget,
+      historyTokens: totalTokens(),
+      messages: result,
+    });
+  }
+
+  return result;
 }
 
 export function buildContextFromChain(
