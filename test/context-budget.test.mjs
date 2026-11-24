@@ -196,15 +196,17 @@ try {
   }
 
   // ---------- G. Окно меньше запроса ----------
-  console.log('\n📦 G. Окно меньше системного промпта + запроса → пустая история + предупреждение');
+  console.log('\n📦 G. Окно меньше Max Tokens → история отброшена, но текущий запрос ОБЯЗАН уйти');
   {
     global.__notices = [];
     const specs = chainSpecs({ tableRows: 5, long: false });
     const canvas = makeCanvas(specs);
     const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500,
       { contextWindow: 256, maxTokens: 512, baseUrl: '', apiKey: '' }, { systemPrompt: SYS, filterMode: 'always' });
-    check('история пустая (запрос всё равно уйдёт)', msgs.length === 0);
-    check('есть предупреждение пользователю', global.__notices.some(n => n.includes('exceed the context window')));
+    check('есть ровно одно сообщение', msgs.length === 1);
+    check('это user-сообщение с текущим запросом (регрессия: No user query found)',
+      msgs[0]?.role === 'user' && msgs[0]?.content === specs[8].text);
+    check('есть предупреждение пользователю', global.__notices.some(n => n.includes('Window too small')));
   }
 } finally {
   fs.rmSync(stubPath, { force: true });

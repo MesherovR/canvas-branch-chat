@@ -1,7 +1,7 @@
 @echo off
 setlocal
 
-set "PLUGIN_DIR=C:\Users\user\AppData\Roaming\obsidian\plugin-scripts\8f3d5b2f87d096b2\.obsidian\plugins\canvas-branch-chat"
+set "PLUGIN_DIR=C:\Users\user\Documents\Obsidian\1\.obsidian\plugins\canvas-branch-chat"
 
 REM Uncomment the line below to always build a fresh main.js before copying
 call npm run build || (echo [ERROR] Build failed & pause & exit /b 1)

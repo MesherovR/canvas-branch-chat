@@ -713,7 +713,11 @@ export async function buildContextFromChainAsync(
   if (contextWindow > 0) {
     if (historyBudget <= 0) {
       new Notice(t('context.budgetImpossible'));
-      return [];
+      // Запрос без user-сообщения недопустим: шаблоны моделей падают
+      // ("No user query found in messages"). Даже при невозможном бюджете
+      // отправляем текущий вопрос — последний user-узел цепочки.
+      const lastUser = entries.find(e => e.role === 'user');
+      return lastUser ? [{ role: 'user', content: lastUser.text }] : [];
     }
 
     if (totalTokens() > historyBudget) {

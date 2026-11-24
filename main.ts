@@ -17,6 +17,7 @@ export default class CanvasBranchChatPlugin extends Plugin {
   skillScanner: SkillScanner;
 
   async onload() {
+    console.log('[BranchChat] v0.4.6 context-budget build loaded');
     // 1. 加载设置
     this.settings = new SettingsManager(this);
     await this.settings.loadSettings();

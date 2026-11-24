@@ -173,7 +173,7 @@ export const en: Record<string, string> = {
   'context.droppedTurn': '⚠ dialogue turn omitted',
   'context.tableDropped': '📊 table with {n} rows did not fit the context window',
   'context.budgetApplied': '🗜 Context compressed to window: ~{used} of {budget} tokens, nodes summarized: {dropped}',
-  'context.budgetImpossible': '⚠️ System prompt and query alone exceed the context window. Increase the model window or shorten the query.',
+  'context.budgetImpossible': '⚠️ Window too small: Max Tokens + system prompt exceed it. Lower Max Tokens or increase the window. Sending only the current query without history.',
 
   // ── Skills ──
   'skill.placeholder': 'Type skill name to search...',

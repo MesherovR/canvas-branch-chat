@@ -199,7 +199,7 @@ export const ru: Record<string, string> = {
   'context.droppedTurn': '⚠ опущен фрагмент диалога',
   'context.tableDropped': '📊 таблица из {n} строк не влезла в окно контекста',
   'context.budgetApplied': '🗜 Контекст ужат до окна: ~{used} из {budget} токенов, сведено узлов: {dropped}',
-  'context.budgetImpossible': '⚠️ Системный промпт и запрос уже превышают окно контекста. Увеличьте окно модели или сократите запрос.',
+  'context.budgetImpossible': '⚠️ Окно слишком мало: Max Tokens + системный промпт его превышают. Уменьшите Max Tokens или увеличьте окно. Отправлен только текущий запрос без истории.',
 
   // ── Навыки (Skills) ──
   'skill.placeholder': 'Введите имя навыка для поиска...',
