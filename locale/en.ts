@@ -174,6 +174,8 @@ export const en: Record<string, string> = {
   'context.tableDropped': '📊 table with {n} rows did not fit the context window',
   'context.budgetApplied': '🗜 Context compressed to window: ~{used} of {budget} tokens, nodes summarized: {dropped}',
   'context.budgetImpossible': '⚠️ Window too small: Max Tokens + system prompt exceed it. Lower Max Tokens or increase the window. Sending only the current query without history.',
+  'context.extractedFrom': '📖 Data from card "{summary}" (verbatim extraction)',
+  'context.extractedNotice': '📖 Model read {n} cards and extracted data verbatim',
 
   // ── Skills ──
   'skill.placeholder': 'Type skill name to search...',

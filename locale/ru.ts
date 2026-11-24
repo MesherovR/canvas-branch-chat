@@ -200,6 +200,8 @@ export const ru: Record<string, string> = {
   'context.tableDropped': '📊 таблица из {n} строк не влезла в окно контекста',
   'context.budgetApplied': '🗜 Контекст ужат до окна: ~{used} из {budget} токенов, сведено узлов: {dropped}',
   'context.budgetImpossible': '⚠️ Окно слишком мало: Max Tokens + системный промпт его превышают. Уменьшите Max Tokens или увеличьте окно. Отправлен только текущий запрос без истории.',
+  'context.extractedFrom': '📖 Данные из плашки «{summary}» (дословное извлечение)',
+  'context.extractedNotice': '📖 Модель прочитала {n} плашек и извлекла данные дословно',
 
   // ── Навыки (Skills) ──
   'skill.placeholder': 'Введите имя навыка для поиска...',

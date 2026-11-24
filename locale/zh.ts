@@ -174,6 +174,8 @@ export const zh: Record<string, string> = {
   'context.tableDropped': '📊 包含 {n} 行的表格未能放入上下文窗口',
   'context.budgetApplied': '🗜 上下文已压缩至窗口：约 {used} / {budget} tokens，摘要化节点：{dropped}',
   'context.budgetImpossible': '⚠️ 窗口过小：Max Tokens 与系统提示词已超出窗口。请降低 Max Tokens 或增大窗口。本次仅发送当前提问，不含历史。',
+  'context.extractedFrom': '📖 来自卡片「{summary}」的数据（逐字提取）',
+  'context.extractedNotice': '📖 模型已阅读 {n} 张卡片并逐字提取数据',
 
   // ── Skills ──
   'skill.placeholder': '输入 skill 名称搜索...',

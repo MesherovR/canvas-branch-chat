@@ -185,7 +185,7 @@ export async function filterCandidatesAsync<T extends { name: string; content: s
       let responseText = '';
       await provider.streamChat(microPrompt, (token: string) => {
         responseText += token;
-      });
+      }, undefined, { disableThinking: true, maxTokens: 64 });
 
       const numbers = (responseText.match(/\d+/g) || []).map(Number);
       const selectedIndexSet = new Set(numbers.map(n => n - 1));
@@ -551,12 +551,78 @@ function relevanceScore(queryKeywords: Set<string>, text: string): number {
 
 /** Узел цепочки с метаданными для семантического отбора и укладки в бюджет */
 interface ChainEntry {
+  nodeId: string;
   role: 'user' | 'assistant';
   text: string;
   summary: string;
   score: number;
   protected: boolean;
   tokens: number;
+}
+
+// ============================================================
+// Быстрое чтение (спасение данных при переполнении бюджета)
+// ============================================================
+
+/** Кэш экстрактов: (узел + запрос + размер текста) → экстракт ('' = ничего релевантного) */
+const extractCache = new Map<string, string>();
+
+/** Сброс кэша экстрактов (смена модели/настроек, тесты) */
+export function clearExtractCache(): void {
+  extractCache.clear();
+}
+
+/** Потолок источника на одно микро-чтение (символов) и экстракта (символов) */
+const EXTRACT_SOURCE_CAP = 8000;
+const EXTRACT_RESULT_CAP = 1200;
+
+/**
+ * Быстрое чтение плашки моделью: дословно извлекает данные, релевантные запросу.
+ * Возвращает экстракт или null (ничего релевантного / ошибка → обычная заглушка).
+ * Дословность важнее пересказа: строки таблиц и цифры не должны искажаться.
+ */
+async function extractRelevantData(
+  modelConfig: ModelConfig | undefined,
+  queryText: string,
+  entry: ChainEntry,
+): Promise<string | null> {
+  if (!modelConfig || !queryText.trim()) return null;
+
+  const cacheKey = `${entry.nodeId}|${queryText}|${entry.text.length}`;
+  const cached = extractCache.get(cacheKey);
+  if (cached !== undefined) return cached || null;
+
+  let result = '';
+  try {
+    const provider = createProvider(modelConfig, modelConfig.apiKey || '', modelConfig.baseUrl || 'http://127.0.0.1:1234');
+    const microPrompt: ChatMessage[] = [
+      {
+        role: 'system',
+        content: 'You are a precise data extractor. Given a user query and a source text, copy VERBATIM only the rows, figures and facts relevant to the query (table rows and numbers especially). Do not invent or paraphrase data. If nothing is relevant, output exactly "-". Output only the extracted data, no reasoning, max 150 words.',
+      },
+      {
+        role: 'user',
+        content: `Query: "${queryText}"\n\nSource:\n${entry.text.substring(0, EXTRACT_SOURCE_CAP)}`,
+      },
+    ];
+
+    let responseText = '';
+    await provider.streamChat(microPrompt, (token: string) => {
+      responseText += token;
+    }, undefined, { disableThinking: true, maxTokens: 1024 });
+
+    const cleaned = responseText.trim();
+    if (cleaned && cleaned !== '-' && cleaned.length > 2) {
+      result = cleaned.length > EXTRACT_RESULT_CAP
+        ? cleaned.substring(0, EXTRACT_RESULT_CAP) + '…'
+        : cleaned;
+    }
+  } catch {
+    result = '';
+  }
+
+  extractCache.set(cacheKey, result);
+  return result || null;
 }
 
 /** Дополнительные параметры бюджета: что уже занято системным промптом и текущим запросом */
@@ -582,6 +648,9 @@ export interface ContextOverhead {
  *    окно − maxTokens(ответ) − 10% маржа − системный промпт − текущий запрос.
  *    Жертвуем сначала наименее релевантным, таблицы атомарны.
  *    Сходимость гарантирована: каждая итерация строго уменьшает размер.
+ * 4. Быстрое чтение: релевантная плашка, которая не влезает в бюджет,
+ *    перед выбрасыванием читается моделью — в контекст идёт дословный
+ *    экстракт нужных строк/цифр вместо заглушки. Экстракты кэшируются.
  */
 export async function buildContextFromChainAsync(
   app: App | undefined,
@@ -665,6 +734,7 @@ export async function buildContextFromChainAsync(
       || truncateText(cleanText.replace(/\s+/g, ' '), 80);
 
     entries.push({
+      nodeId,
       role: metaRole,
       text: cleanText,
       summary,
@@ -728,11 +798,47 @@ export async function buildContextFromChainAsync(
         .sort((a, b) => a.entry.score - b.entry.score || b.idx - a.idx);
 
       let droppedCount = 0;
+      let extractedCount = 0;
+      const extractTextFor = (entry: ChainEntry, extract: string) =>
+        `[${t('context.extractedFrom', { summary: entry.summary })}]\n${extract}`;
+
       for (const { entry } of droppable) {
         if (totalTokens() <= historyBudget) break;
         if (entry.text === placeholderFor(entry)) continue;
+
+        // Спасение данных: релевантную плашку перед выбрасыванием
+        // быстро читает модель и забирает дословный экстракт
+        if (entry.score > 0) {
+          const extract = await extractRelevantData(modelConfig, queryText, entry);
+          if (extract) {
+            const newText = extractTextFor(entry, extract);
+            if (estimateTokens(newText) < entry.tokens) {
+              setEntryText(entry, newText);
+              extractedCount++;
+              continue;
+            }
+          }
+        }
+
         setEntryText(entry, placeholderFor(entry));
         droppedCount++;
+      }
+
+      // 6b0. Спасение таблиц в оставшихся узлах (включая защищённые):
+      // если плашка сама больше бюджета, блочное сжатие отрежет таблицу —
+      // вместо этого читаем её и забираем нужные строки дословно
+      for (const entry of entries) {
+        if (totalTokens() <= historyBudget) break;
+        if (entry.score <= 0 || !entry.text.includes('|')) continue;
+        if (entry.tokens <= historyBudget) continue;
+        const extract = await extractRelevantData(modelConfig, queryText, entry);
+        if (extract) {
+          const newText = extractTextFor(entry, extract);
+          if (estimateTokens(newText) < entry.tokens) {
+            setEntryText(entry, newText);
+            extractedCount++;
+          }
+        }
       }
 
       // 6b. Если всё ещё не влезает — блочное сжатие от старых к новым
@@ -743,6 +849,9 @@ export async function buildContextFromChainAsync(
         setEntryText(entry, shrinkTextToBudget(entry.text, target));
       }
 
+      if (extractedCount > 0) {
+        new Notice(t('context.extractedNotice', { n: extractedCount }));
+      }
       new Notice(t('context.budgetApplied', { used: totalTokens(), budget: historyBudget, dropped: droppedCount }));
     }
   }

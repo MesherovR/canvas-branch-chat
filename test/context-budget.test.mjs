@@ -32,7 +32,14 @@ class Notice { constructor(msg){ (global.__notices = global.__notices || []).pus
 class TFile {}
 class App {}
 const Platform = {};
-function requestUrl(){ throw new Error('network disabled in tests'); }
+function requestUrl(opts){
+  // Микро-чтение (экстрактор) можно сделать успешным через global.__extractResponse
+  if (global.__extractResponse && String(opts && opts.body).includes('precise data extractor')) {
+    global.__extractBody = JSON.parse(String(opts.body));
+    return { status: 200, text: '', json: { choices: [{ message: { content: global.__extractResponse } }] } };
+  }
+  throw new Error('network disabled in tests');
+}
 module.exports = { Notice, TFile, App, Platform, requestUrl };
 `);
 
@@ -70,7 +77,7 @@ const hasPartialTable = (msgs, fullTable) => {
   return hasRows && !joined.includes(fullTable);
 };
 
-let buildContextFromChainAsync, estimateTokens;
+let buildContextFromChainAsync, estimateTokens, clearExtractCache;
 
 // ---------- Данные ----------
 const bigTable = (rows) => {
@@ -107,7 +114,7 @@ const budgetFor = () => CW - MT - Math.ceil(CW * 0.1) - estimateTokens(SYS);
 try {
   await esbuild.build({
     stdin: {
-      contents: `export { buildContextFromChainAsync } from './context';\nexport { estimateTokens } from './utils';`,
+      contents: `export { buildContextFromChainAsync, clearExtractCache } from './context';\nexport { estimateTokens } from './utils';`,
       resolveDir: root,
       loader: 'ts',
     },
@@ -117,7 +124,7 @@ try {
     logLevel: 'silent',
   });
   const require = createRequire(import.meta.url);
-  ({ buildContextFromChainAsync, estimateTokens } = require(bundlePath));
+  ({ buildContextFromChainAsync, estimateTokens, clearExtractCache } = require(bundlePath));
 
   // ---------- A. Семантический отбор, таблица целиком ----------
   console.log('\n📦 A. Семантический отбор (окно 2048, таблица влезает)');
@@ -207,6 +214,39 @@ try {
     check('это user-сообщение с текущим запросом (регрессия: No user query found)',
       msgs[0]?.role === 'user' && msgs[0]?.content === specs[8].text);
     check('есть предупреждение пользователю', global.__notices.some(n => n.includes('Window too small')));
+  }
+  // ---------- H. Быстрое чтение: экстракт вместо заглушки ----------
+  console.log('\n📦 H. Таблица не влезает, но модель читает её и возвращает строку июня');
+  {
+    clearExtractCache();
+    global.__extractResponse = '| Июнь | 168000 | 110000 | 58000 |';
+    const specs = chainSpecs({ tableRows: 400 });
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('сумма токенов истории ≤ бюджета', totalTokens(msgs) <= budgetFor());
+    check('в контексте есть извлечённая строка июня (58000)', msgs.some(m => m.content.includes('58000')));
+    check('есть пометка дословного извлечения', msgs.some(m => m.content.includes('📖')));
+    check('запрос пользователя полный', msgs[msgs.length - 1].content === specs[8].text);
+    check('есть Notice об извлечении', (global.__notices || []).some(n => n.includes('extracted data')));
+    check('микро-чтение идёт с reasoning_effort=none', global.__extractBody?.reasoning_effort === 'none');
+    check('микро-чтение идёт с enable_thinking=false', global.__extractBody?.chat_template_kwargs?.enable_thinking === false);
+    check('потолок микро-чтения 1024 токена (защита от зацикливания)', global.__extractBody?.max_tokens === 1024);
+    global.__extractResponse = undefined;
+  }
+
+  // ---------- H2. Быстрое чтение в защищённом узле (6b0) ----------
+  console.log('\n📦 H2. Таблица в защищённом узле → экстракт вместо 📊-заглушки');
+  {
+    clearExtractCache();
+    global.__extractResponse = '| Июнь | 168000 | 110000 | 58000 |';
+    const specs = chainSpecs({ tableRows: 400, tableInProtected: true });
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('сумма токенов истории ≤ бюджета', totalTokens(msgs) <= budgetFor());
+    check('в контексте есть извлечённая строка июня (58000)', msgs.some(m => m.content.includes('58000')));
+    global.__extractResponse = undefined;
   }
 } finally {
   fs.rmSync(stubPath, { force: true });

@@ -161,7 +161,8 @@ export interface ChatProvider {
   streamChat(
     messages: ChatMessage[],
     onToken?: StreamCallback,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: StreamOptions
   ): Promise<string>;
 
   /** 连通性测试 */
@@ -197,6 +198,14 @@ export interface ProviderConfig {
   defaultModel: string;
   /** 可用模型列表 */
   models: string[];
+}
+
+/** Опции отдельного вызова: микро-запросы (фильтр/экстракт) выполняем без размышлений */
+export interface StreamOptions {
+  /** Отключить reasoning для этого вызова (reasoning_effort=none + enable_thinking=false) */
+  disableThinking?: boolean;
+  /** Потолок токенов генерации для этого вызова (защита от зацикливания микро-запросов) */
+  maxTokens?: number;
 }
 
 /** LLM streaming 回调 */

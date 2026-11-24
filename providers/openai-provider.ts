@@ -6,7 +6,7 @@
  */
 
 import { requestUrl } from 'obsidian';
-import { ChatRequest, StreamCallback, ModelConfig, ChatProvider } from '../types';
+import { ChatRequest, StreamCallback, ModelConfig, ChatProvider, StreamOptions } from '../types';
 
 export class OpenAIProvider implements ChatProvider {
   private model: ModelConfig;
@@ -22,7 +22,8 @@ export class OpenAIProvider implements ChatProvider {
   async streamChat(
     messages: ChatRequest['messages'],
     onToken?: StreamCallback,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: StreamOptions
   ): Promise<string> {
 
     // Защита от пустого контекста Canvas для LM Studio
@@ -58,13 +59,20 @@ export class OpenAIProvider implements ChatProvider {
     }
 
     // Формируем JSON-тело для LM Studio (стриминг отключаем для requestUrl)
-    const requestBody = {
+    const requestBody: Record<string, unknown> = {
       messages: finalMessages,
       model: this.model.model,
       stream: false,
       temperature: this.model.temperature ?? 0.7,
-      max_tokens: this.model.maxTokens ?? 4096,
+      max_tokens: options?.maxTokens ?? this.model.maxTokens ?? 4096,
     };
+
+    // Микро-запросы (фильтр/экстракт): reasoning только мешает —
+    // съедает лимит и зацикливается. Основные ответы не трогаем.
+    if (options?.disableThinking) {
+      requestBody.reasoning_effort = 'none';
+      requestBody.chat_template_kwargs = { enable_thinking: false };
+    }
 
     let fullText = '';
 
