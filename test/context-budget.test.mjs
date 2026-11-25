@@ -5,13 +5,25 @@
  *
  * Реальный context.ts бандлится esbuild'ом со стабом obsidian (без сети),
  * Canvas заменён моком. Проверяются сценарии:
- *   A. Семантический отбор: нерелевантные узлы → сводки, таблица целиком
+ *   A. Семантический отбор: нерелевантные узлы → нейтральные заглушки, таблица целиком
  *   B. Переполнение бюджета: узлы жертвуются по релевантности, сумма ≤ бюджета
  *   C. Атомарность таблицы при блочном сжатии защищённого узла
  *   D. filterMode 'off' + без окна → старое поведение, всё целиком
  *   E. filterMode 'always' без окна → фильтрация работает и без бюджета
  *   F. filterMode 'budget' при свободном окне → ничего не выкидывается
  *   G. Окно меньше системного промпта + запроса → пустая история + Notice
+ *   H/H2. Быстрое чтение таблицы при переполнении бюджета
+ *   I. Серая зона после LLM-фильтра → два источника читаются одним батчем
+ *   I2. Ошибка батч-чтения → безопасный фолбэк на заглушки
+ *   J. Смена темы → предыдущий assistant фильтруется без утечки старых данных
+ *   K. Ответ в конце длинной статьи → экстрактор получает фрагменты всего текста
+ *   L. Изменение текста без изменения длины → новое чтение вместо старого кэша
+ *   M. Смена модели → новый кэш; неизменённый источник → повтор без запроса
+ *   N. Ошибка чтения не кэшируется → следующий запрос повторяет попытку
+ *   O. LRU-лимит: после 50 успешных экстрактов старейший вытесняется
+ *   P. Старые сводки и недословный ответ экстрактора удаляются из контекста
+ *   Q. Явный вопрос ветки: главный источник обязателен, единственный старый узел удаляется
+ *   R. Старый вопрос-родитель не вытесняет релевантную статью из главных источников
  */
 
 import * as esbuild from 'esbuild';
@@ -33,10 +45,18 @@ class TFile {}
 class App {}
 const Platform = {};
 function requestUrl(opts){
-  // Микро-чтение (экстрактор) можно сделать успешным через global.__extractResponse
-  if (global.__extractResponse && String(opts && opts.body).includes('precise data extractor')) {
-    global.__extractBody = JSON.parse(String(opts.body));
-    return { status: 200, text: '', json: { choices: [{ message: { content: global.__extractResponse } }] } };
+  const body = String(opts && opts.body);
+  if (global.__filterResponse && body.includes('fast relevance filter')) {
+    global.__filterBody = JSON.parse(body);
+    return { status: 200, text: '', json: { choices: [{ message: { content: global.__filterResponse } }] } };
+  }
+  // Микро-чтение (одиночное или батч) можно сделать успешным через global.__extractResponse
+  if (body.includes('precise data extractor')) {
+    global.__extractCalls = (global.__extractCalls || 0) + 1;
+    global.__extractBody = JSON.parse(body);
+    if (global.__extractResponse) {
+      return { status: 200, text: '', json: { choices: [{ message: { content: global.__extractResponse } }] } };
+    }
   }
   throw new Error('network disabled in tests');
 }
@@ -53,7 +73,7 @@ function check(name, cond) {
 // ---------- Мок Canvas ----------
 function makeCanvas(specs) {
   const data = {
-    nodes: specs.map(s => ({ id: s.id, type: 'text', text: s.text, chatRole: s.role, x: 0, y: 0, width: 100, height: 100 })),
+    nodes: specs.map(s => ({ id: s.id, type: 'text', text: s.text, chatRole: s.role, chatSummary: s.summary, x: 0, y: 0, width: 100, height: 100 })),
     edges: [],
   };
   const nodes = new Map();
@@ -82,7 +102,11 @@ let buildContextFromChainAsync, estimateTokens, clearExtractCache;
 // ---------- Данные ----------
 const bigTable = (rows) => {
   const lines = ['| Месяц | Выручка | Расходы | Прибыль |', '|---|---|---|---|'];
-  for (let i = 1; i <= rows; i++) lines.push(`| Месяц ${i} | ${1000 * i} | ${700 * i} | ${300 * i} |`);
+  for (let i = 1; i <= rows; i++) {
+    lines.push(i === 6
+      ? '| Июнь | 168000 | 110000 | 58000 |'
+      : `| Месяц ${i} | ${1000 * i} | ${700 * i} | ${300 * i} |`);
+  }
   return lines.join('\n');
 };
 const filler = (word, n) => Array(n).fill(`Длинный текст про ${word}, обсуждение кулинарии и прогнозов синоптиков.`).join(' ');
@@ -135,11 +159,11 @@ try {
       { systemPrompt: SYS, filterMode: 'always' });
     check('сумма токенов истории ≤ бюджета', totalTokens(msgs) <= budgetFor());
     check('все 9 узлов присутствуют (никто не исчез бесследно)', msgs.length === 9);
-    check('нерелевантный борщ заменён сводкой', msgs.some(m => m.content.includes('dialogue turn omitted') && m.content.includes('борщ')));
+    check('нерелевантный борщ заменён нейтральной заглушкой без сводки', msgs.some(m => m.content === '[⚠ dialogue turn omitted]') && !msgs.some(m => m.content.includes('борщ')));
     check('последний узел (запрос) полный', msgs[msgs.length - 1].content === specs[8].text);
     check('предпоследний узел защищён и полный', msgs[msgs.length - 2].content === specs[7].text);
     check('релевантная таблица сохранена ЦЕЛИКОМ', msgs.some(m => m.content.includes(bigTable(60))));
-    check('хронология: первым идёт корневой узел', msgs[0].content.includes('Расскажи про продажи'));
+    check('хронология: первым идёт заглушка корневого узла', msgs[0].content === '[⚠ dialogue turn omitted]');
   }
 
   // ---------- B. Переполнение бюджета: жертвы по релевантности ----------
@@ -187,7 +211,7 @@ try {
     const canvas = makeCanvas(specs);
     const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500,
       { baseUrl: '', apiKey: '' }, { filterMode: 'always' });
-    check('нерелевантное заменено сводкой даже без бюджета', msgs.some(m => m.content.includes('dialogue turn omitted')));
+    check('нерелевантное заменено нейтральной заглушкой даже без бюджета', msgs.some(m => m.content === '[⚠ dialogue turn omitted]'));
     check('защищённые узлы нетронуты', msgs[7].content === specs[7].text && msgs[8].content === specs[8].text);
   }
 
@@ -246,6 +270,270 @@ try {
       { systemPrompt: SYS, filterMode: 'always' });
     check('сумма токенов истории ≤ бюджета', totalTokens(msgs) <= budgetFor());
     check('в контексте есть извлечённая строка июня (58000)', msgs.some(m => m.content.includes('58000')));
+    global.__extractResponse = undefined;
+  }
+
+  const grayZoneSpecs = () => [
+    { id: 'u1', role: 'user', summary: 'данные продаж', text: 'Вот данные выручки:\n| Месяц | Выручка |\n| Июнь | 168000 |' },
+    { id: 'a1', role: 'assistant', summary: 'данные прибыли', text: 'Данные прибыли:\n| Месяц | Прибыль |\n| Июнь | 58000 |' },
+    { id: 'u2', role: 'user', summary: 'данные о погоде', text: 'Какая погода?' },
+    { id: 'a2', role: 'assistant', summary: 'данные прогноза', text: 'Солнечно.' },
+    { id: 'u3', role: 'user', summary: 'данные о продолжении', text: 'Продолжим.' },
+    { id: 'a3', role: 'assistant', summary: 'данные о готовности', text: 'Готов помочь.' },
+    { id: 'u4', role: 'user', text: 'Проанализируй данные' },
+  ];
+
+  // ---------- I. Серая зона: две плашки читаются одним батчем ----------
+  console.log('\n📦 I. LLM-фильтр отбросил данные → серая зона читается одним батчем');
+  {
+    clearExtractCache();
+    global.__notices = [];
+    global.__extractCalls = 0;
+    global.__filterResponse = '2';
+    global.__extractResponse = '1: | Июнь | 58000 |\n2: | Июнь | 168000 |';
+    const specs = grayZoneSpecs();
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('сумма токенов истории ≤ бюджета', totalTokens(msgs) <= budgetFor());
+    check('из первой серой плашки извлечена прибыль 58000', msgs.some(m => m.content.includes('58000')));
+    check('из второй серой плашки извлечена выручка 168000', msgs.some(m => m.content.includes('168000')));
+    check('обе серые плашки помечены как дословные извлечения', msgs.filter(m => m.content.includes('📖')).length === 2);
+    check('плашка с нулевым скором осталась нейтральной заглушкой', msgs.some(m => m.content === '[⚠ dialogue turn omitted]'));
+    check('выбранная фильтром плашка сохранена полностью', msgs.some(m => m.content === 'Солнечно.'));
+    check('текущий запрос полный', msgs[msgs.length - 1].content === specs[6].text);
+    check('две серые плашки прочитаны ровно одним вызовом', global.__extractCalls === 1);
+    check('батч-запрос содержит оба нумерованных источника', ['Source 1:', 'Source 2:'].every(s => global.__extractBody?.messages?.[1]?.content.includes(s)));
+    check('LLM-фильтр действительно участвовал в отборе', !!global.__filterBody);
+    check('есть Notice о двух прочитанных плашках', (global.__notices || []).some(n => n.includes('extracted data') && n.includes('2')));
+    global.__filterResponse = undefined;
+    global.__extractResponse = undefined;
+  }
+
+  // ---------- I2. Ошибка батча: безопасный фолбэк на заглушки ----------
+  console.log('\n📦 I2. Батч-чтение серой зоны упало → обычные заглушки, без выдуманных данных');
+  {
+    clearExtractCache();
+    global.__extractCalls = 0;
+    global.__filterResponse = '2';
+    global.__extractResponse = undefined;
+    const specs = grayZoneSpecs();
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('сумма токенов истории ≤ бюджета', totalTokens(msgs) <= budgetFor());
+    check('ошибка чтения не добавляет выдуманные числа', !msgs.some(m => m.content.includes('58000') || m.content.includes('168000')));
+    check('серая плашка заменена нейтральной заглушкой', msgs.some(m => m.content === '[⚠ dialogue turn omitted]'));
+    check('был ровно один неудачный батч-запрос', global.__extractCalls === 1);
+    check('текущий запрос не потерян', msgs[msgs.length - 1].content === specs[6].text);
+    global.__filterResponse = undefined;
+  }
+
+  // ---------- J. Смена темы: старая ветка фильтруется, главный источник остаётся ----------
+  console.log('\n📦 J. Смена темы → предыдущий финансовый ответ не попадает в контекст');
+  {
+    clearExtractCache();
+    const specs = [
+      { id: 'u1', role: 'user', text: 'Проанализируй таблицу выручки.' },
+      { id: 'a1', role: 'assistant', text: 'Прибыль в июне составила 58000.' },
+      { id: 'u2', role: 'user', text: 'Антарктидой назвали континент. В 1890-х годах название официально использовал Джон Джордж Бартоломью.' },
+      { id: 'u3', role: 'user', text: 'Когда впервые Антарктиду назвали Антарктидой?' },
+    ];
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('финансовый ответ прошлой темы отфильтрован', !msgs.some(m => m.content.includes('58000')));
+    check('для финансового ответа оставлена нейтральная заглушка без сводки', msgs[1]?.content === '[⚠ dialogue turn omitted]');
+    check('источник с правильной датой сохранён', msgs.some(m => m.content.includes('1890-х') && m.content.includes('Бартоломью')));
+    check('текущий вопрос сохранён полностью', msgs[msgs.length - 1].content === specs[3].text);
+  }
+
+  // ---------- K. Длинная статья: экстрактор обязан видеть конец источника ----------
+  console.log('\n📦 K. Ответ в конце длинной статьи → источник читается не только с начала');
+  {
+    clearExtractCache();
+    const finalFact = 'Первое официальное использование названия Антарктида в 1890-х годах приписывается Джону Джорджу Бартоломью.';
+    const longArticle = `Антарктидой называют южный континент.\n${filler('география', 120)}\n${finalFact}`;
+    const specs = [
+      { id: 'u1', role: 'user', text: longArticle },
+      { id: 'a1', role: 'assistant', text: 'Хорошо.' },
+      { id: 'u2', role: 'user', text: 'Когда Антарктиду назвали Антарктидой?' },
+    ];
+    global.__extractResponse = finalFact;
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'off' });
+    const extractorSource = global.__extractBody?.messages?.[1]?.content || '';
+    check('статья действительно длиннее прежнего потолка 8000 символов', longArticle.length > 8000);
+    check('экстрактор получил финальное предложение с датой', extractorSource.includes(finalFact));
+    check('в итоговом контексте есть правильная дата', msgs.some(m => m.content.includes('1890-х')));
+    check('бюджет истории соблюдён', totalTokens(msgs) <= budgetFor());
+    global.__extractResponse = undefined;
+  }
+
+  const cacheSpecs = (sourceText) => [
+    { id: 'u1', role: 'user', text: sourceText },
+    { id: 'a1', role: 'assistant', text: 'Хорошо.' },
+    { id: 'u2', role: 'user', text: 'Когда Антарктиду назвали Антарктидой?' },
+  ];
+  const cacheSource = () => `Антарктидой называют южный континент.\n${filler('география', 120)}\nПервая версия модели.\nВторая версия модели.\nAAAAA`;
+
+  // ---------- L. Одинаковая длина не означает одинаковое содержимое ----------
+  console.log('\n📦 L. Плашка изменена без изменения длины → кэш обязан перечитать текст');
+  {
+    clearExtractCache();
+    global.__extractCalls = 0;
+    const original = cacheSource();
+    const changed = original.replace('AAAAA', 'BBBBB');
+    global.__extractResponse = 'AAAAA';
+    const firstSpecs = cacheSpecs(original);
+    const firstCanvas = makeCanvas(firstSpecs);
+    await buildContextFromChainAsync(undefined, firstCanvas, firstSpecs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'off' });
+    global.__extractResponse = 'BBBBB';
+    const secondSpecs = cacheSpecs(changed);
+    const secondCanvas = makeCanvas(secondSpecs);
+    const secondMsgs = await buildContextFromChainAsync(undefined, secondCanvas, secondSpecs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'off' });
+    check('длина версий текста совпадает', original.length === changed.length);
+    check('изменённый текст вызвал новое чтение', global.__extractCalls === 2);
+    check('в контекст попал новый экстракт', secondMsgs.some(m => m.content.includes('BBBBB')));
+    check('старый экстракт не переиспользован', !secondMsgs.some(m => m.content.includes('AAAAA')));
+    global.__extractResponse = undefined;
+  }
+
+  // ---------- M. Кэш зависит от модели и ускоряет повтор того же чтения ----------
+  console.log('\n📦 M. Другая модель → другой кэш; неизменённые данные → повтор без вызова');
+  {
+    clearExtractCache();
+    global.__extractCalls = 0;
+    const specs = cacheSpecs(cacheSource());
+    const canvas = makeCanvas(specs);
+    global.__extractResponse = 'Первая версия модели.';
+    const firstMsgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'off' });
+    const repeatMsgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'off' });
+    check('повтор неизменённого чтения использует кэш', global.__extractCalls === 1 && repeatMsgs.some(m => m.content.includes('Первая версия модели.')));
+    const otherModel = { ...model, baseUrl: 'http://127.0.0.1:9999', model: 'other-model' };
+    global.__extractResponse = 'Вторая версия модели.';
+    const otherMsgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, otherModel,
+      { systemPrompt: SYS, filterMode: 'off' });
+    check('смена модели вызвала новое чтение', global.__extractCalls === 2);
+    check('экстракт другой модели не заменён старым', otherMsgs.some(m => m.content.includes('Вторая версия модели.')) && !otherMsgs.some(m => m.content.includes('Первая версия модели.')));
+    check('первый экстракт тоже был получен', firstMsgs.some(m => m.content.includes('Первая версия модели.')));
+    global.__extractResponse = undefined;
+  }
+
+  // ---------- N. Ошибка не кэшируется и разрешает повторную попытку ----------
+  console.log('\n📦 N. Первый запрос упал → следующий такой же запрос пробует прочитать снова');
+  {
+    clearExtractCache();
+    global.__extractCalls = 0;
+    global.__extractResponse = undefined;
+    const specs = cacheSpecs(cacheSource());
+    const canvas = makeCanvas(specs);
+    const failedMsgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'off' });
+    check('при сбое получена заглушка без экстракта', failedMsgs.some(m => m.content.includes('dialogue turn omitted')));
+    global.__extractResponse = 'AAAAA';
+    const retryMsgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'off' });
+    check('после сбоя выполнена повторная попытка', global.__extractCalls === 2);
+    check('повторная попытка вернула данные', retryMsgs.some(m => m.content.includes('AAAAA')));
+    global.__extractResponse = undefined;
+  }
+
+  // ---------- O. LRU: не более 50 успешных экстрактов ----------
+  console.log('\n📦 O. 51 источник → самый старый экстракт вытесняется, свежий остаётся');
+  {
+    clearExtractCache();
+    global.__extractCalls = 0;
+    global.__extractResponse = 'AAAAA';
+    const limitedSpecs = (id) => [
+      { id, role: 'user', text: cacheSource() },
+      { id: 'a1', role: 'assistant', text: 'Хорошо.' },
+      { id: 'u2', role: 'user', text: 'Когда Антарктиду назвали Антарктидой?' },
+    ];
+    const read = async (specs) => {
+      const canvas = makeCanvas(specs);
+      return buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+        { systemPrompt: SYS, filterMode: 'off' });
+    };
+    const firstSpecs = limitedSpecs('source0');
+    let latestSpecs = firstSpecs;
+    for (let i = 0; i <= 50; i++) {
+      latestSpecs = limitedSpecs(`source${i}`);
+      await read(latestSpecs);
+    }
+    check('51 уникальный источник потребовал 51 чтение', global.__extractCalls === 51);
+    await read(firstSpecs);
+    check('самая старая запись вытеснена и прочитана заново', global.__extractCalls === 52);
+    await read(latestSpecs);
+    check('свежая запись осталась в ограниченном кэше', global.__extractCalls === 52);
+    global.__extractResponse = undefined;
+  }
+
+  // ---------- P. Реальный сбой: старые сводки + выдуманный экстракт ----------
+  console.log('\n📦 P. Финансовые сводки и выдуманный 1783 год не должны попасть в контекст');
+  {
+    clearExtractCache();
+    const finalFact = 'Первое официальное использование названия Антарктида в 1890-х годах приписывается Джону Джорджу Бартоломью.';
+    const specs = [
+      { id: 'u1', role: 'user', text: 'Вот таблица выручки:\n| Месяц | Выручка | Прибыль |' },
+      { id: 'a1', role: 'assistant', text: 'Прибыль в июне не определена.' },
+      { id: 'u2', role: 'user', text: `Антарктидой называют континент.\n${filler('география', 120)}\n${finalFact}` },
+      { id: 'u3', role: 'user', text: 'Когда впервые Антарктиду назвали Антарктидой?' },
+    ];
+    global.__extractResponse = 'Термин Антарктида был coined в 1783 году.';
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('финансовая тема полностью отсутствует, включая сводки', !msgs.some(m => /прибыл|выручк/i.test(m.content)));
+    check('выдуманный экстракт про 1783 год отклонён', !msgs.some(m => m.content.includes('1783')));
+    check('вместо него использован дословный факт источника про 1890-е', msgs.some(m => m.content.includes(finalFact)));
+    check('бюджет истории соблюдён', totalTokens(msgs) <= budgetFor());
+    global.__extractResponse = undefined;
+  }
+
+  // ---------- Q. Вопрос ветки передан отдельно от обязательного источника ----------
+  console.log('\n📦 Q. Главный источник сохраняется, а единственная нерелевантная плашка удаляется');
+  {
+    clearExtractCache();
+    const question = 'Когда впервые Антарктиду назвали Антарктидой?';
+    const article = 'Название Антарктида официально использовалось с 1890-х годов благодаря Джону Джорджу Бартоломью.';
+    const specs = [
+      { id: 'u1', role: 'user', summary: 'расчёт прибыли', text: 'Прибыль в июне составила 58000.' },
+      { id: 'u2', role: 'user', text: article },
+    ];
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, tailQuery: question, relevanceQuery: question, filterMode: 'always' });
+    check('главный источник не заменён текстом текущего вопроса', msgs[msgs.length - 1].content === article);
+    check('единственная старая плашка заменена нейтральной заглушкой', msgs[0]?.content === '[⚠ dialogue turn omitted]');
+    check('старая финансовая сводка не утекла в контекст', !msgs.some(m => /прибыл|58000/i.test(m.content)));
+    check('лишние узлы не добавлены', msgs.length === 2);
+  }
+
+  // ---------- R. Реальная цепочка: родитель текущего вопроса — другой старый вопрос ----------
+  console.log('\n📦 R. Старый вопрос-родитель не должен вытеснять релевантную статью');
+  {
+    clearExtractCache();
+    const finalFact = 'Первое официальное использование названия Антарктида в 1890-х годах приписывается Джону Джорджу Бартоломью.';
+    const specs = [
+      { id: 'u1', role: 'user', text: `Антарктидой называют континент.\n${filler('география', 120)}\n${finalFact}` },
+      { id: 'u2', role: 'user', text: filler('яблоня', 20) },
+      { id: 'u3', role: 'user', text: 'Какая прибыль в июне по таблице? Ответь одним числом.' },
+      { id: 'u4', role: 'user', text: 'Когда впервые Антарктиду назвали Антарктидой?' },
+    ];
+    global.__extractResponse = finalFact;
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(undefined, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('старый вопрос про прибыль не сохранён как главный источник', !msgs.some(m => /прибыл|58000/i.test(m.content)));
+    check('релевантная статья стала главным источником', msgs.some(m => m.content.includes(finalFact)));
+    check('текущий вопрос сохранён полностью', msgs[msgs.length - 1].content === specs[3].text);
+    check('бюджет истории соблюдён', totalTokens(msgs) <= budgetFor());
     global.__extractResponse = undefined;
   }
 } finally {

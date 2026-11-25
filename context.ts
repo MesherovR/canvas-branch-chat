@@ -149,9 +149,16 @@ export async function filterCandidatesAsync<T extends { name: string; content: s
   app: App | undefined,
   modelConfig: ModelConfig | undefined,
   queryText: string,
-  candidates: T[]
+  candidates: T[],
+  allowEmpty = false,
 ): Promise<T[]> {
-  if (candidates.length <= 1) return candidates;
+  if (candidates.length === 0) return candidates;
+  if (candidates.length === 1) {
+    if (!allowEmpty || isSourceRelevantToQuery(queryText, candidates[0].name, candidates[0].content)) {
+      return candidates;
+    }
+    return [];
+  }
 
   // Уровень 1: Быстрый локальный фильтр ключевых слов (0 мс)
   const level1Filtered = candidates.filter(c => isSourceRelevantToQuery(queryText, c.name, c.content));
@@ -170,11 +177,12 @@ export async function filterCandidatesAsync<T extends { name: string; content: s
       const sourcesList = candidates
         .map((c, i) => `${i + 1}. [${c.name}]: ${c.content.substring(0, 150)}`)
         .join('\n');
+      const emptyInstruction = allowEmpty ? 'If none match, output 0.' : 'If none match, output all numbers.';
 
       const microPrompt: ChatMessage[] = [
         {
           role: 'system',
-          content: 'You are a fast relevance filter. Given a user query and numbered sources, output ONLY the numbers of the relevant sources separated by commas (e.g. "1" or "1,2"). If all or none match, output all numbers.'
+          content: `You are a fast relevance filter. Given a user query and numbered sources, output ONLY the numbers of the relevant sources separated by commas (e.g. "1" or "1,2"). If all match, output all numbers. ${emptyInstruction}`
         },
         {
           role: 'user',
@@ -195,12 +203,13 @@ export async function filterCandidatesAsync<T extends { name: string; content: s
         new Notice(`🎯 ИИ-фильтр выбрал источники: ${level2Filtered.length} из ${candidates.length}`);
         return level2Filtered;
       }
+      if (allowEmpty && level2Filtered.length === 0) return [];
     } catch {
       // Fallback на случай ошибки сети или модели
     }
   }
 
-  return candidates;
+  return allowEmpty ? [] : candidates;
 }
 
 /**
@@ -561,25 +570,133 @@ interface ChainEntry {
 }
 
 // ============================================================
-// Быстрое чтение (спасение данных при переполнении бюджета)
+// Быстрое чтение (серая зона фильтра и переполнение бюджета)
 // ============================================================
 
-/** Кэш экстрактов: (узел + запрос + размер текста) → экстракт ('' = ничего релевантного) */
+/** Только успешные экстракты; '' означает осмысленный ответ «ничего релевантного». */
+const EXTRACT_CACHE_LIMIT = 50;
 const extractCache = new Map<string, string>();
 
-/** Сброс кэша экстрактов (смена модели/настроек, тесты) */
+/** Полный сброс кэша экстрактов (используется автотестами). */
 export function clearExtractCache(): void {
   extractCache.clear();
 }
 
-/** Потолок источника на одно микро-чтение (символов) и экстракта (символов) */
+/** Потолки источника и экстракта для одиночного и пакетного микро-чтения */
 const EXTRACT_SOURCE_CAP = 8000;
+const EXTRACT_BATCH_SOURCE_CAP = 2000;
 const EXTRACT_RESULT_CAP = 1200;
+
+function hashText(text: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+const extractCacheKey = (entry: ChainEntry, queryText: string, modelConfig: ModelConfig) =>
+  JSON.stringify([
+    entry.nodeId,
+    queryText,
+    entry.text.length,
+    hashText(entry.text),
+    modelConfig.baseUrl || 'http://127.0.0.1:1234',
+    modelConfig.model || '',
+  ]);
+
+function readExtractCache(key: string): string | undefined {
+  const cached = extractCache.get(key);
+  if (cached !== undefined) {
+    extractCache.delete(key);
+    extractCache.set(key, cached);
+  }
+  return cached;
+}
+
+function writeExtractCache(key: string, value: string): void {
+  extractCache.delete(key);
+  extractCache.set(key, value);
+  while (extractCache.size > EXTRACT_CACHE_LIMIT) {
+    const oldest = extractCache.keys().next().value;
+    if (oldest === undefined) break;
+    extractCache.delete(oldest);
+  }
+}
+
+type ParsedExtract =
+  | { kind: 'data'; text: string }
+  | { kind: 'none' }
+  | { kind: 'invalid' };
+
+const capExtract = (text: string): string =>
+  text.length > EXTRACT_RESULT_CAP ? text.substring(0, EXTRACT_RESULT_CAP) + '…' : text;
+
+const normalizeVerbatim = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/** Оставляет только строки ответа, которые дословно существуют в источнике. */
+function parseVerbatimExtract(responseText: string, sourceText: string): ParsedExtract {
+  const cleaned = responseText.trim();
+  if (cleaned === '-') return { kind: 'none' };
+  if (!cleaned) return { kind: 'invalid' };
+
+  const normalizedSource = normalizeVerbatim(sourceText);
+  const candidates = cleaned
+    .split(/\r?\n/)
+    .map(line => line
+      .replace(/^[-*•]\s+/, '')
+      .replace(/^\d+[:.]\s+/, '')
+      .replace(/^["'«»“”]+|["'«»“”]+$/g, '')
+      .trim())
+    .filter(line => line.length > 2);
+  const verbatimLines = candidates.filter(line =>
+    normalizedSource.includes(normalizeVerbatim(line)));
+
+  if (verbatimLines.length === 0) return { kind: 'invalid' };
+  return { kind: 'data', text: capExtract(verbatimLines.join('\n')) };
+}
+
+/** Выбирает фрагменты всего источника, а не только его начало. */
+function excerptForExtraction(text: string, queryText: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+
+  const separator = '\n[...]\n';
+  const chunkSize = Math.max(200, Math.floor(
+    (maxChars >= 6000 ? maxChars / 4 : maxChars / 2) - separator.length,
+  ));
+  const chunks: { start: number; text: string }[] = [];
+  for (let start = 0; start < text.length; start += chunkSize) {
+    chunks.push({ start, text: text.substring(start, start + chunkSize) });
+  }
+
+  const selected = new Set<number>([0, chunks.length - 1]);
+  const queryKeywords = extractKeywords(queryText);
+  const candidates = chunks.slice(1, -1)
+    .map((chunk, idx) => ({
+      idx: idx + 1,
+      score: relevanceScore(queryKeywords, chunk.text),
+    }))
+    .sort((a, b) => b.score - a.score || a.idx - b.idx);
+
+  for (const candidate of candidates) {
+    const used = Array.from(selected).reduce((sum, idx) => sum + chunks[idx].text.length, 0)
+      + separator.length * Math.max(0, selected.size - 1);
+    if (used + separator.length + chunks[candidate.idx].text.length <= maxChars) {
+      selected.add(candidate.idx);
+    }
+  }
+
+  return chunks
+    .filter((_, idx) => selected.has(idx))
+    .map(chunk => chunk.text)
+    .join(separator);
+}
 
 /**
  * Быстрое чтение плашки моделью: дословно извлекает данные, релевантные запросу.
- * Возвращает экстракт или null (ничего релевантного / ошибка → обычная заглушка).
- * Дословность важнее пересказа: строки таблиц и цифры не должны искажаться.
+ * Возвращает проверенный экстракт или null (ничего релевантного / ошибка).
+ * Недословный ответ модели заменяется фрагментами самого источника.
  */
 async function extractRelevantData(
   modelConfig: ModelConfig | undefined,
@@ -588,8 +705,8 @@ async function extractRelevantData(
 ): Promise<string | null> {
   if (!modelConfig || !queryText.trim()) return null;
 
-  const cacheKey = `${entry.nodeId}|${queryText}|${entry.text.length}`;
-  const cached = extractCache.get(cacheKey);
+  const cacheKey = extractCacheKey(entry, queryText, modelConfig);
+  const cached = readExtractCache(cacheKey);
   if (cached !== undefined) return cached || null;
 
   let result = '';
@@ -602,7 +719,7 @@ async function extractRelevantData(
       },
       {
         role: 'user',
-        content: `Query: "${queryText}"\n\nSource:\n${entry.text.substring(0, EXTRACT_SOURCE_CAP)}`,
+        content: `Query: "${queryText}"\n\nSource:\n${excerptForExtraction(entry.text, queryText, EXTRACT_SOURCE_CAP)}`,
       },
     ];
 
@@ -611,24 +728,97 @@ async function extractRelevantData(
       responseText += token;
     }, undefined, { disableThinking: true, maxTokens: 1024 });
 
-    const cleaned = responseText.trim();
-    if (cleaned && cleaned !== '-' && cleaned.length > 2) {
-      result = cleaned.length > EXTRACT_RESULT_CAP
-        ? cleaned.substring(0, EXTRACT_RESULT_CAP) + '…'
-        : cleaned;
+    const parsed = parseVerbatimExtract(responseText, entry.text);
+    if (parsed.kind === 'none') {
+      writeExtractCache(cacheKey, '');
+      return null;
     }
+    result = parsed.kind === 'data'
+      ? parsed.text
+      : excerptForExtraction(entry.text, queryText, EXTRACT_RESULT_CAP);
   } catch {
-    result = '';
+    return null;
   }
 
-  extractCache.set(cacheKey, result);
+  writeExtractCache(cacheKey, result);
   return result || null;
+}
+
+/**
+ * Одним запросом читает серую зону: фильтр отбросил плашки, но совпадение
+ * ключевых слов говорит, что там могут быть нужные данные. Ответы попадают
+ * в общий кэш только проверенные дословные данные. Недословный ответ
+ * заменяется фрагментами источника, а сетевой сбой — обычной заглушкой.
+ */
+async function extractRelevantDataBatch(
+  modelConfig: ModelConfig | undefined,
+  queryText: string,
+  entries: ChainEntry[],
+): Promise<Map<string, string>> {
+  const results = new Map<string, string>();
+  if (!modelConfig || !queryText.trim() || entries.length === 0) return results;
+
+  const pending: ChainEntry[] = [];
+  for (const entry of entries) {
+    const cached = readExtractCache(extractCacheKey(entry, queryText, modelConfig));
+    if (cached !== undefined) {
+      if (cached) results.set(entry.nodeId, cached);
+    } else {
+      pending.push(entry);
+    }
+  }
+  if (pending.length === 0) return results;
+
+  try {
+    const provider = createProvider(modelConfig, modelConfig.apiKey || '', modelConfig.baseUrl || 'http://127.0.0.1:1234');
+    const sources = pending
+      .map((entry, idx) => `Source ${idx + 1}:\n${excerptForExtraction(entry.text, queryText, EXTRACT_BATCH_SOURCE_CAP)}`)
+      .join('\n\n');
+    const microPrompt: ChatMessage[] = [
+      {
+        role: 'system',
+        content: 'You are a precise data extractor. Given a user query and numbered source texts, copy VERBATIM only the rows, figures and facts relevant to the query from each source (table rows and numbers especially). Do not invent or paraphrase data. For every source output "N: data" or "N: -". Continue multi-line data until the next numbered source. Output nothing else, no reasoning, max 400 words.',
+      },
+      {
+        role: 'user',
+        content: `Query: "${queryText}"\n\n${sources}`,
+      },
+    ];
+
+    let responseText = '';
+    await provider.streamChat(microPrompt, (token: string) => {
+      responseText += token;
+    }, undefined, { disableThinking: true, maxTokens: 1024 });
+
+    const markers = Array.from(responseText.matchAll(/^\s*(\d+)[:.]\s*/gm));
+    for (let i = 0; i < markers.length; i++) {
+      const marker = markers[i];
+      const sourceIndex = Number(marker[1]) - 1;
+      const entry = pending[sourceIndex];
+      if (!entry || marker.index === undefined) continue;
+      const start = marker.index + marker[0].length;
+      const end = markers[i + 1]?.index ?? responseText.length;
+      const parsed = parseVerbatimExtract(responseText.substring(start, end), entry.text);
+      const result = parsed.kind === 'data'
+        ? parsed.text
+        : parsed.kind === 'invalid'
+          ? excerptForExtraction(entry.text, queryText, EXTRACT_RESULT_CAP)
+          : '';
+      writeExtractCache(extractCacheKey(entry, queryText, modelConfig), result);
+      if (result) results.set(entry.nodeId, result);
+    }
+  } catch {
+    // Сбои не кэшируются: следующий запрос сможет повторить чтение.
+  }
+
+  return results;
 }
 
 /** Дополнительные параметры бюджета: что уже занято системным промптом и текущим запросом */
 export interface ContextOverhead {
   systemPrompt?: string;
   tailQuery?: string;
+  relevanceQuery?: string;
   filterMode?: 'always' | 'budget' | 'off';
 }
 
@@ -642,15 +832,20 @@ export interface ContextOverhead {
  * Слои сжатия (по нарастанию):
  * 1. Символьная обрезка старых assistant-узлов (P2 #15, recentFullCount/truncateChars)
  * 2. Семантический отбор: нерелевантные запросу узлы диалога заменяются
- *    плейсхолдером со сводкой (filterMode: always / budget / off).
- *    Последние 2 узла цепочки защищены — нить текущего диалога не рвётся.
+ *    нейтральным плейсхолдером (filterMode: always / budget / off).
+ *    Отброшенные узлы с ненулевым скором (серая зона) читаются одним батчем:
+ *    вместо заглушки подставляется дословный экстракт, суммарно до 30% бюджета.
+ *    Текущий вопрос и узел-источник, от которого он создан, обязательны;
+ *    если родитель — старый короткий вопрос, источником становится наиболее
+ *    релевантный содержательный предок. Остальные узлы могут быть удалены.
  * 3. Токенный бюджет (modelConfig.contextWindow): бюджет истории =
  *    окно − maxTokens(ответ) − 10% маржа − системный промпт − текущий запрос.
  *    Жертвуем сначала наименее релевантным, таблицы атомарны.
  *    Сходимость гарантирована: каждая итерация строго уменьшает размер.
  * 4. Быстрое чтение: релевантная плашка, которая не влезает в бюджет,
  *    перед выбрасыванием читается моделью — в контекст идёт дословный
- *    экстракт нужных строк/цифр вместо заглушки. Экстракты кэшируются.
+ *    экстракт нужных строк/цифр вместо заглушки. Длинные источники передаются
+ *    фрагментами из начала, конца и релевантных мест. Экстракты кэшируются.
  */
 export async function buildContextFromChainAsync(
   app: App | undefined,
@@ -663,17 +858,30 @@ export async function buildContextFromChainAsync(
 ): Promise<ChatMessage[]> {
   const filterMode = overhead.filterMode ?? 'always';
 
-  // 1. Извлекаем главный текст вопроса пользователя (последнее текстовое сообщение)
-  let queryText = '';
-  for (let i = chainNodeIds.length - 1; i >= 0; i--) {
-    const node = findNodeById(canvas, chainNodeIds[i]);
-    if (!node) continue;
-    const role = getNodeRole(node);
-    if (role === 'user' || !role) {
-      queryText = getNodeText(node).trim();
-      if (queryText) break;
+  // 1. Текущий вопрос и обязательный источник, от которого он создан
+  let queryText = overhead.relevanceQuery?.trim() ?? '';
+  let queryNodeId = '';
+  let queryNodeIndex = -1;
+  if (!queryText) {
+    for (let i = chainNodeIds.length - 1; i >= 0; i--) {
+      const node = findNodeById(canvas, chainNodeIds[i]);
+      if (!node) continue;
+      const role = getNodeRole(node);
+      if (role === 'user' || !role) {
+        queryText = getNodeText(node).trim();
+        if (queryText) {
+          queryNodeId = chainNodeIds[i];
+          queryNodeIndex = i;
+          break;
+        }
+      }
     }
   }
+  let anchorNodeId = queryText && !queryNodeId
+    ? chainNodeIds[chainNodeIds.length - 1] ?? ''
+    : queryNodeIndex > 0
+      ? chainNodeIds[queryNodeIndex - 1]
+      : queryNodeId;
 
   // 2. Собираем все кандидаты заметок/конспектов/файлов из цепочки
   const knowledgeCandidates: { id: string; name: string; content: string }[] = [];
@@ -697,6 +905,8 @@ export async function buildContextFromChainAsync(
     const selectedIds = new Set(selected.map(s => s.id));
     excludedNodeIds = new Set(knowledgeCandidates.filter(k => !selectedIds.has(k.id)).map(k => k.id));
   }
+  excludedNodeIds.delete(anchorNodeId);
+  excludedNodeIds.delete(queryNodeId);
 
   // 4. Сборка записей цепочки (от новых к старым)
   const queryKeywords = extractKeywords(queryText);
@@ -739,12 +949,28 @@ export async function buildContextFromChainAsync(
       text: cleanText,
       summary,
       score: relevanceScore(queryKeywords, cleanText),
-      protected: i >= chainNodeIds.length - 2,
+      protected: nodeId === anchorNodeId || nodeId === queryNodeId,
       tokens: estimateTokens(cleanText),
     });
   }
 
-  // 5. Семантический отбор узлов диалога: нерелевантные → плейсхолдер со сводкой
+  // Старый короткий вопрос перед текущим — не источник: выбираем подходящий материал выше.
+  const isShortQuestion = (entry: ChainEntry) => entry.role === 'user'
+    && entry.text.length <= 500
+    && !entry.text.includes('\n')
+    && /[?？]|^(?:как|когда|где|почему|зачем|что|кто|сколько|расскажи|объясни|ответь|напиши|сделай|проанализируй|сравни|перечисли|посчитай|вычисли|what|when|where|why|how|explain|write|analyze)\b/i.test(entry.text.trim());
+  const currentAnchor = entries.find(entry => entry.nodeId === anchorNodeId);
+  if (currentAnchor && currentAnchor.nodeId !== queryNodeId && isShortQuestion(currentAnchor)) {
+    const bestSource = entries
+      .filter(entry => entry.nodeId !== queryNodeId && entry.nodeId !== anchorNodeId && !isShortQuestion(entry))
+      .reduce<ChainEntry | null>((best, entry) => !best || entry.score > best.score ? entry : best, null);
+    if (bestSource && bestSource.score > 0) anchorNodeId = bestSource.nodeId;
+  }
+  for (const entry of entries) {
+    entry.protected = entry.nodeId === anchorNodeId || entry.nodeId === queryNodeId;
+  }
+
+  // 5. Семантический отбор узлов диалога: нерелевантные → нейтральный плейсхолдер
   const contextWindow = modelConfig?.contextWindow ?? 0;
   const reserveTokens = (modelConfig?.maxTokens ?? 4096) + Math.ceil(contextWindow * 0.1);
   const overheadTokens = estimateTokens(overhead.systemPrompt ?? '') + estimateTokens(overhead.tailQuery ?? '');
@@ -755,26 +981,47 @@ export async function buildContextFromChainAsync(
     entry.text = text;
     entry.tokens = estimateTokens(text);
   };
-  const placeholderFor = (entry: ChainEntry) => `[${t('context.droppedTurn')}: «${entry.summary}»]`;
+  const placeholderFor = () => `[${t('context.droppedTurn')}]`;
+  const extractTextFor = (entry: ChainEntry, extract: string) =>
+    `[${t('context.extractedFrom', { summary: entry.summary })}]\n${extract}`;
 
   if (filterMode !== 'off' && queryText) {
     const candidates = entries.filter(e => !e.protected);
     const overBudget = historyBudget > 0 && totalTokens() > historyBudget;
     const shouldFilter = filterMode === 'always' || (filterMode === 'budget' && overBudget);
 
-    if (shouldFilter && candidates.length >= 2) {
+    if (shouldFilter && candidates.length > 0) {
       const selected = await filterCandidatesAsync(
         app,
         modelConfig,
         queryText,
         candidates.map((e, idx) => ({ id: idx, name: e.summary, content: e.text })),
+        true,
       );
       const selectedIds = new Set(selected.map(s => s.id));
-      for (const entry of candidates) {
-        const idx = candidates.indexOf(entry);
-        if (!selectedIds.has(idx)) {
-          setEntryText(entry, placeholderFor(entry));
+      const excluded = candidates.filter((_, idx) => !selectedIds.has(idx));
+      const grayZone = excluded.filter(entry => entry.score > 0);
+      const extracts = await extractRelevantDataBatch(modelConfig, queryText, grayZone);
+
+      let extractedCount = 0;
+      let grayZoneTokens = 0;
+      const grayZoneBudget = historyBudget > 0 ? Math.floor(historyBudget * 0.3) : Number.POSITIVE_INFINITY;
+      for (const entry of excluded) {
+        const extract = extracts.get(entry.nodeId);
+        if (extract) {
+          const newText = extractTextFor(entry, extract);
+          const newTokens = estimateTokens(newText);
+          if (grayZoneTokens + newTokens <= grayZoneBudget) {
+            setEntryText(entry, newText);
+            grayZoneTokens += newTokens;
+            extractedCount++;
+            continue;
+          }
         }
+        setEntryText(entry, placeholderFor());
+      }
+      if (extractedCount > 0) {
+        new Notice(t('context.extractedNotice', { n: extractedCount }));
       }
     }
   }
@@ -799,12 +1046,10 @@ export async function buildContextFromChainAsync(
 
       let droppedCount = 0;
       let extractedCount = 0;
-      const extractTextFor = (entry: ChainEntry, extract: string) =>
-        `[${t('context.extractedFrom', { summary: entry.summary })}]\n${extract}`;
 
       for (const { entry } of droppable) {
         if (totalTokens() <= historyBudget) break;
-        if (entry.text === placeholderFor(entry)) continue;
+        if (entry.text === placeholderFor()) continue;
 
         // Спасение данных: релевантную плашку перед выбрасыванием
         // быстро читает модель и забирает дословный экстракт
@@ -820,22 +1065,19 @@ export async function buildContextFromChainAsync(
           }
         }
 
-        setEntryText(entry, placeholderFor(entry));
+        setEntryText(entry, placeholderFor());
         droppedCount++;
       }
 
-      // 6b0. Спасение таблиц в оставшихся узлах (включая защищённые):
-      // если плашка сама больше бюджета, блочное сжатие отрежет таблицу —
-      // вместо этого читаем её и забираем нужные строки дословно
-      for (const entry of entries) {
-        if (totalTokens() <= historyBudget) break;
-        if (entry.score <= 0 || !entry.text.includes('|')) continue;
-        if (entry.tokens <= historyBudget) continue;
-        const extract = await extractRelevantData(modelConfig, queryText, entry);
+      // 6b0. Главный источник нельзя потерять: если он сам больше бюджета,
+      // читаем его и забираем дословные фрагменты для текущего вопроса.
+      const anchorEntry = entries.find(entry => entry.nodeId === anchorNodeId);
+      if (totalTokens() > historyBudget && anchorEntry && anchorEntry.tokens > historyBudget) {
+        const extract = await extractRelevantData(modelConfig, queryText, anchorEntry);
         if (extract) {
-          const newText = extractTextFor(entry, extract);
-          if (estimateTokens(newText) < entry.tokens) {
-            setEntryText(entry, newText);
+          const newText = extractTextFor(anchorEntry, extract);
+          if (estimateTokens(newText) < anchorEntry.tokens) {
+            setEntryText(anchorEntry, newText);
             extractedCount++;
           }
         }
@@ -948,6 +1190,7 @@ export async function buildBranchContextAsync(
   const historyMessages = await buildContextFromChainAsync(app, canvas, chain, recentFullCount, truncateChars, modelConfig, {
     systemPrompt,
     tailQuery: resolvedDirection,
+    relevanceQuery: branchDirection,
     filterMode,
   });
   messages.push(...historyMessages);
