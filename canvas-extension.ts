@@ -16,7 +16,7 @@ import { CanvasRuntimeNode, CanvasRuntimeView, ChatMessage, ModelConfig, BRANCH_
 import { createProvider } from './providers';
 import { getNodeScrollHeight, generateId, truncateText } from './utils';
 import { BranchModal, BranchDirection } from './branch-modal';
-import { buildBranchContext, buildBranchContextAsync, buildContextFromChain, buildContextFromChainAsync, buildMergeContext, getAncestorChain, getNodeRole, setNodeRole, setNodeColor, setNodeMetadata, findNodeById } from './context';
+import { buildBranchContext, buildBranchContextAsync, buildContextFromChain, buildContextFromChainAsync, buildMergeContext, buildSystemPrompt as composeSystemPrompt, getAncestorChain, getNodeRole, setNodeRole, setNodeColor, setNodeMetadata, findNodeById } from './context';
 import { exportCanvasConversation } from './export';
 import { parseSkillTag } from './skill-scanner';
 import { MergeModal } from './merge-modal';
@@ -57,12 +57,9 @@ export default class CanvasBranchExtension {
   // 模型获取工具
   // ============================================================
 
-  /** P2 #15: 在 system prompt 中注入金字塔摘要引导 */
+  /** Добавляет общие правила контекста и необязательное подробное резюме. */
   private buildSystemPrompt(basePrompt?: string): string {
-    const guidance = this.plugin.settings.getSummaryGuidance();
-    const suffix = t('context.summarySuffix');
-    if (!basePrompt) return guidance ? suffix.trim() : '';
-    return guidance ? basePrompt + suffix : basePrompt;
+    return composeSystemPrompt(basePrompt, this.plugin.settings.getSummaryGuidance());
   }
 
   /** 获取默认模型 + API Key，失败返回 null 并提示 */

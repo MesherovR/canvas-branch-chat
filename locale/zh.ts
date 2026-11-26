@@ -108,6 +108,8 @@ export const zh: Record<string, string> = {
   'settings.modelNameManual': '手动输入模型名称，或先点击上方「测试连接」获取可用模型列表',
   'settings.modelNameAuto': '✅ 已获取 {n} 个可用模型（来自测试连接）',
   'settings.modelCustom': '{model} (自定义)',
+  'settings.embeddingModel': '用于语义搜索的 Embedding 模型',
+  'settings.embeddingModelDesc': '可选。通过 /v1/embeddings 使用相同的 Endpoint 和 API Key。长文本按片段比较，再由快速 LLM 检查最佳候选。留空 = 旧版过滤器。',
   'settings.nodeColor': '节点颜色',
   'settings.icon': '图标',
   'settings.iconDesc': 'emoji（如 🤖 🔬 🔴）',
@@ -186,7 +188,8 @@ export const zh: Record<string, string> = {
   'skill.project': '📁 项目',
 
   // ── 上下文 ──
-  'context.summarySuffix': '\n\n请在回答开头用 2-3 句话概括核心结论，然后再展开详细说明。',
+  'context.summarySuffix': '\n\n如果用户未指定其他格式，请先用 2–3 句话概括核心结论，然后再展开详细说明。',
+  'context.sourceGroundingSuffix': '\n\n上下文使用规则：\n- 只回答用户最后一个问题。\n- 如果来源直接给出所需事实、数字或现成计算结果，请直接采用，不要重新计算或用常识替换。\n- 根据来源回答时，不要添加来源中不存在的新数值或区间。\n- 如果来源没有答案，请明确说明。\n- 用户对简洁程度和格式的要求优先于详细展开的要求。',
   'context.branchSeparator': '--- 分支 {n}{label} ---',
 
   // ── 命令 ──

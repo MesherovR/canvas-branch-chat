@@ -9,6 +9,7 @@ import { CanvasRuntimeView, ChatMessage, ChatNodeData, ModelConfig } from '../ty
 import { estimateTokens, truncateText } from '../utils';
 import { shrinkTextToBudget } from './budget';
 import { extractRelevantData, extractRelevantDataBatch } from './extraction';
+import { writeContextLog } from './logger';
 import { getNodeTextAsync } from './node-content';
 import { findNodeById, getNodeRole, getNodeText, setNodeRole } from './nodes';
 import { extractKeywords, filterCandidatesAsync, relevanceScore } from './relevance';
@@ -169,6 +170,23 @@ export async function buildContextFromChainAsync(
   const placeholderFor = () => `[${t('context.droppedTurn')}]`;
   const extractTextFor = (entry: ChainEntry, extract: string) =>
     `[${t('context.extractedFrom', { summary: entry.summary })}]\n${extract}`;
+  const logContext = async (historyMessages: ChatMessage[]) => {
+    const messages: ChatMessage[] = [];
+    if (overhead.systemPrompt) messages.push({ role: 'system', content: overhead.systemPrompt });
+    messages.push(...historyMessages);
+    if (overhead.tailQuery) messages.push({ role: 'user', content: overhead.tailQuery });
+    await writeContextLog(app, {
+      chainNodeIds,
+      queryNodeId,
+      anchorNodeId,
+      queryText,
+      historyBudget,
+      historyTokens: historyMessages.reduce((sum, message) => sum + estimateTokens(message.content), 0),
+      filterMode,
+      modelConfig,
+      messages,
+    });
+  };
 
   // Семантический фильтр не трогает вопрос и якорь. Для «серой зоны», где
   // есть совпадения ключевых слов, сначала пытаемся спасти дословные данные.
@@ -218,7 +236,9 @@ export async function buildContextFromChainAsync(
       // Даже при невозможном бюджете оставляем user-сообщение: без него
       // chat-шаблоны моделей завершаются ошибкой "No user query found".
       const lastUser = entries.find(e => e.role === 'user');
-      return lastUser ? [{ role: 'user', content: lastUser.text }] : [];
+      const fallbackMessages: ChatMessage[] = lastUser ? [{ role: 'user', content: lastUser.text }] : [];
+      await logContext(fallbackMessages);
+      return fallbackMessages;
     }
 
     if (totalTokens() > historyBudget) {
@@ -286,6 +306,7 @@ export async function buildContextFromChainAsync(
       messages: result,
     });
   }
+  await logContext(result);
   return result;
 }
 

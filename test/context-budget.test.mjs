@@ -24,6 +24,9 @@
  *   P. Старые сводки и недословный ответ экстрактора удаляются из контекста
  *   Q. Явный вопрос ветки: главный источник обязателен, единственный старый узел удаляется
  *   R. Старый вопрос-родитель не вытесняет релевантную статью из главных источников
+ *   S. Итоговый контекст пишется в отдельный лог без API-ключей
+ *   T. Системный промпт сохраняет готовый результат источника и краткость вопроса
+ *   U. Эмбеддинги находят куски и сокращают список перед проверкой LLM
  */
 
 import * as esbuild from 'esbuild';
@@ -46,6 +49,20 @@ class App {}
 const Platform = {};
 function requestUrl(opts){
   const body = String(opts && opts.body);
+  if (String(opts && opts.url).endsWith('/v1/embeddings')) {
+    global.__embeddingCalls = (global.__embeddingCalls || 0) + 1;
+    global.__embeddingBodies = global.__embeddingBodies || [];
+    global.__embeddingBodies.push(JSON.parse(body));
+    if (global.__embeddingFail) throw new Error('embedding model unavailable');
+    const request = JSON.parse(body);
+    const vectorFor = text => {
+      const value = String(text).toLowerCase();
+      if (value.includes('витамин') || value.includes('яблок')) return [1, 0, 0];
+      if (value.includes('прибыл') || value.includes('продаж')) return [0, 1, 0];
+      return [0, 0, 1];
+    };
+    return { status: 200, text: '', json: { data: request.input.map((text, index) => ({ index, embedding: vectorFor(text) })) } };
+  }
   if (global.__filterResponse && body.includes('fast relevance filter')) {
     global.__filterBody = JSON.parse(body);
     return { status: 200, text: '', json: { choices: [{ message: { content: global.__filterResponse } }] } };
@@ -138,7 +155,7 @@ const budgetFor = () => CW - MT - Math.ceil(CW * 0.1) - estimateTokens(SYS);
 try {
   await esbuild.build({
     stdin: {
-      contents: `export { buildContextFromChainAsync, clearExtractCache } from './context';\nexport { estimateTokens } from './utils';`,
+      contents: `export { buildContextFromChainAsync, buildSystemPrompt, chunkSourceText, clearEmbeddingCache, clearExtractCache, filterCandidatesAsync } from './context';\nexport { setLocale } from './locale';\nexport { estimateTokens } from './utils';`,
       resolveDir: root,
       loader: 'ts',
     },
@@ -148,7 +165,9 @@ try {
     logLevel: 'silent',
   });
   const require = createRequire(import.meta.url);
-  ({ buildContextFromChainAsync, estimateTokens, clearExtractCache } = require(bundlePath));
+  const bundled = require(bundlePath);
+  const { buildSystemPrompt, chunkSourceText, clearEmbeddingCache, filterCandidatesAsync, setLocale } = bundled;
+  ({ buildContextFromChainAsync, estimateTokens, clearExtractCache } = bundled);
 
   // ---------- A. Семантический отбор, таблица целиком ----------
   console.log('\n📦 A. Семантический отбор (окно 2048, таблица влезает)');
@@ -535,6 +554,102 @@ try {
     check('текущий вопрос сохранён полностью', msgs[msgs.length - 1].content === specs[3].text);
     check('бюджет истории соблюдён', totalTokens(msgs) <= budgetFor());
     global.__extractResponse = undefined;
+  }
+
+  // ---------- S. Файловый лог точного контекста ----------
+  console.log('\n📦 S. Итоговый контекст сохраняется в отдельный Markdown-файл');
+  {
+    const files = [];
+    const folders = [];
+    const app = {
+      vault: {
+        getAbstractFileByPath: () => null,
+        createFolder: async path => { folders.push(path); },
+        create: async (path, content) => { files.push({ path, content }); },
+      },
+    };
+    const loggedModel = { ...model, alias: 'test', model: 'test-model', apiKey: 'DO_NOT_LOG' };
+    const specs = [{ id: 'u1', role: 'user', text: 'Сколько яблок нужно съесть?' }];
+    const canvas = makeCanvas(specs);
+    await buildContextFromChainAsync(app, canvas, ['u1'], 3, 500, loggedModel,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('создана отдельная папка логов', folders.includes('canvas-branch-chat-logs'));
+    check('лог записан Markdown-файлом в отдельную папку', files.length === 1 && /^canvas-branch-chat-logs\/.+\.md$/.test(files[0].path));
+    check('лог содержит точный системный промпт и вопрос', files[0]?.content.includes(SYS) && files[0].content.includes(specs[0].text));
+    check('лог содержит ID главного источника', files[0]?.content.includes('ID главного источника: u1'));
+    check('API-ключ не попадает в лог', !files[0]?.content.includes('DO_NOT_LOG'));
+
+    const failingApp = { vault: { getAbstractFileByPath: () => { throw new Error('read-only vault'); } } };
+    const msgs = await buildContextFromChainAsync(failingApp, canvas, ['u1'], 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    check('ошибка записи лога не прерывает запрос', msgs.length === 1 && msgs[0].content === specs[0].text);
+  }
+
+  // ---------- T. Приоритет готового результата источника и формата вопроса ----------
+  console.log('\n📦 T. Системный промпт использует источник и соблюдает краткость');
+  {
+    setLocale('ru');
+    const concise = buildSystemPrompt('Ты аналитик.', false);
+    check('правила источника работают даже при выключенном резюме', concise.includes('готовый расчёт') && !concise.includes('раскройте их подробно'));
+    check('базовый системный промпт сохранён', concise.startsWith('Ты аналитик.'));
+    check('запрещены новые числа и диапазоны вне источника', concise.includes('не добавляйте новые числовые значения или диапазоны'));
+    check('последний вопрос ограничивает тему ответа', concise.includes('только на последний вопрос пользователя'));
+
+    const detailed = buildSystemPrompt(undefined, true);
+    check('подробное резюме не конфликтует с форматом пользователя', detailed.includes('Если пользователь не задал другой формат') && detailed.includes('приоритетнее требования подробно раскрыть ответ'));
+
+    setLocale('en');
+    check('английские правила источника переведены', buildSystemPrompt(undefined, false).includes('completed calculation'));
+    setLocale('zh');
+    check('китайские правила источника переведены', buildSystemPrompt(undefined, false).includes('现成计算结果'));
+  }
+
+  // ---------- U. Эмбеддинги отбирают куски перед быстрой LLM ----------
+  console.log('\n📦 U. Семантический предотбор больших источников');
+  {
+    clearEmbeddingCache();
+    global.__embeddingCalls = 0;
+    global.__embeddingBodies = [];
+    global.__embeddingFail = false;
+    const finalFact = 'В конце статьи указано: для суточной нормы витамина C нужно порядка 2 кг яблок.';
+    const candidates = Array.from({ length: 10 }, (_, id) => ({
+      id: `source-${id}`,
+      name: `Источник ${id}`,
+      content: filler('погоду', 4),
+    }));
+    candidates[4].content = `${filler('погоду', 80)}\n\n${finalFact}`;
+    candidates[7].content = `${filler('погоду', 8)}\n\nВитамин C содержится в яблоках, но для нормы нужно около 2 кг.`;
+    const semanticModel = { ...model, embeddingModel: 'test-embedding' };
+    const question = 'Как восполнить витамин C?';
+    global.__filterResponse = '1,2';
+
+    const selected = await filterCandidatesAsync(undefined, semanticModel, question, candidates);
+    check('эмбеддинги отправили оба релевантных источника на проверку LLM', selected.length === 2
+      && selected.some(item => item.id === 'source-4') && selected.some(item => item.id === 'source-7'));
+    check('была выполнена настоящая embedding-операция', global.__embeddingCalls === 1);
+    const filterPrompt = global.__filterBody?.messages?.[1]?.content || '';
+    check('LLM получила лучший кусок с фактом из конца статьи', filterPrompt.includes(finalFact));
+    check('LLM не получила весь исходный список из десяти источников', !filterPrompt.includes('[Источник 9]'));
+
+    const callsBeforeRepeat = global.__embeddingCalls;
+    await filterCandidatesAsync(undefined, semanticModel, question, candidates);
+    check('повторный отбор использует кэш векторов', global.__embeddingCalls === callsBeforeRepeat);
+
+    const tableLines = ['| Месяц | Прибыль |', '|---|---|'];
+    for (let i = 1; i <= 20; i++) tableLines.push(`| Месяц ${i} | ${i * 100} |`);
+    const tableChunks = chunkSourceText(tableLines.join('\n'), 120);
+    check('большая таблица разделена на несколько кусков', tableChunks.length > 1);
+    check('каждый кусок таблицы повторяет заголовки', tableChunks.every(chunk => chunk.includes('| Месяц | Прибыль |') && chunk.includes('|---|---|')));
+    check('строки таблицы не разорваны и не потеряны', tableChunks.every(chunk => chunk.split('\n').every(line => line.startsWith('|') && line.endsWith('|')))
+      && (tableChunks.join('\n').match(/^\| Месяц \d+ \|/gm) || []).length === 20);
+
+    clearEmbeddingCache();
+    global.__embeddingFail = true;
+    global.__filterResponse = '';
+    const fallback = await filterCandidatesAsync(undefined, semanticModel, question, candidates);
+    check('ошибка embeddings возвращает безопасный исходный список', fallback.length === candidates.length);
+    global.__embeddingFail = false;
+    global.__filterResponse = undefined;
   }
 } finally {
   fs.rmSync(stubPath, { force: true });

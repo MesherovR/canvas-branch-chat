@@ -654,6 +654,18 @@ class SettingsTab extends PluginSettingTab {
       });
     }
 
+    // Отдельная embedding-модель использует тот же endpoint и API Key.
+    new Setting(body)
+      .setName(t('settings.embeddingModel'))
+      .setDesc(t('settings.embeddingModelDesc'))
+      .addText((text) => {
+        text.setPlaceholder('text-embedding-nomic-embed-text-v1.5');
+        text.setValue(model.embeddingModel || '');
+        text.onChange((value) => {
+          void this.manager.updateModel(model.id, { embeddingModel: value.trim() || undefined });
+        });
+      });
+
     // 颜色
     new Setting(body)
       .setName(t('settings.nodeColor'))

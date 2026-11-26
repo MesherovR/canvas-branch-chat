@@ -9,8 +9,12 @@
  * - extraction.ts — дословное чтение больших источников и кэш;
  * - budget.ts — Markdown-блоки и токенное сжатие;
  * - chain-builder.ts — управляемая история диалога;
+ * - logger.ts — Markdown-лог точного контекста запроса;
  * - branch-builder.ts — контекст новой ветки;
- * - merge-builder.ts — объединение нескольких источников.
+ * - merge-builder.ts — объединение нескольких источников;
+ * - system-prompt.ts — приоритет источника и формата последнего вопроса;
+ * - chunking.ts — смысловые фрагменты больших источников;
+ * - embeddings.ts — векторы через существующий OpenAI-совместимый сервер.
  *
  * Существующие импорты из './context' продолжают работать без изменений.
  */
@@ -30,8 +34,11 @@ export { getNodeTextAsync, resolveWikiLinksInText } from './context/node-content
 export { getAncestorChain } from './context/traversal';
 export { extractKeywords, filterCandidatesAsync, isSourceRelevantToQuery } from './context/relevance';
 export { clearExtractCache } from './context/extraction';
+export { chunkSourceText } from './context/chunking';
+export { clearEmbeddingCache } from './context/embeddings';
 export { shrinkTextToBudget, splitMarkdownBlocks } from './context/budget';
 export { buildContextFromChain, buildContextFromChainAsync } from './context/chain-builder';
 export { buildBranchContext, buildBranchContextAsync } from './context/branch-builder';
 export { buildMergeContext, findEdgeLabel } from './context/merge-builder';
+export { buildSystemPrompt } from './context/system-prompt';
 export type { ContextOverhead } from './context/types';

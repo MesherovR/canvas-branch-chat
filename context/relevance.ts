@@ -1,11 +1,62 @@
 /**
  * Оценка релевантности источников текущему вопросу.
- * Сначала применяется быстрый локальный фильтр, затем при необходимости микро-LLM.
+ * Сначала применяется быстрый локальный фильтр, затем семантический предотбор
+ * по кускам источников, и только после него проверяющая микро-LLM.
  */
 
 import { App, Notice } from 'obsidian';
 import { createProvider } from '../providers';
 import { ChatMessage, ModelConfig } from '../types';
+import { chunkSourceText } from './chunking';
+import { cosineSimilarity, embedTexts } from './embeddings';
+
+const SEMANTIC_REVIEW_LIMIT = 6;
+const SEMANTIC_EXCERPT_CHARS = 1200;
+
+interface SemanticCandidate<T> {
+  candidate: T;
+  originalIndex: number;
+  excerpt: string;
+  score: number;
+}
+
+/**
+ * Сравнивает вопрос со всеми кусками источников и оставляет для LLM только
+ * наиболее близкие кандидаты с лучшим фрагментом каждого из них.
+ */
+async function semanticPrefilter<T extends { name: string; content: string }>(
+  modelConfig: ModelConfig,
+  queryText: string,
+  candidates: T[],
+): Promise<SemanticCandidate<T>[]> {
+  const chunks = candidates.flatMap((candidate, originalIndex) =>
+    chunkSourceText(candidate.content).map(text => ({
+      originalIndex,
+      text: `${candidate.name}\n${text}`,
+      excerpt: text,
+    })));
+  const vectors = await embedTexts(modelConfig, [queryText, ...chunks.map(chunk => chunk.text)]);
+  const queryVector = vectors[0];
+  const best = new Map<number, SemanticCandidate<T>>();
+
+  chunks.forEach((chunk, index) => {
+    const score = cosineSimilarity(queryVector, vectors[index + 1]);
+    const current = best.get(chunk.originalIndex);
+    if (!current || score > current.score) {
+      best.set(chunk.originalIndex, {
+        candidate: candidates[chunk.originalIndex],
+        originalIndex: chunk.originalIndex,
+        excerpt: chunk.excerpt,
+        score,
+      });
+    }
+  });
+
+  const limit = Math.min(SEMANTIC_REVIEW_LIMIT, candidates.length);
+  return Array.from(best.values())
+    .sort((a, b) => b.score - a.score || a.originalIndex - b.originalIndex)
+    .slice(0, limit);
+}
 
 /** Выделяет слова длиннее двух символов для сравнения вопроса и источника. */
 export function extractKeywords(text: string): Set<string> {
@@ -75,13 +126,32 @@ export async function filterCandidatesAsync<T extends { name: string; content: s
     return level1Filtered;
   }
 
+  let reviewCandidates: SemanticCandidate<T>[] = candidates.map((candidate, originalIndex) => ({
+    candidate,
+    originalIndex,
+    excerpt: candidate.content.substring(0, 150),
+    score: 0,
+  }));
+
+  if (modelConfig?.embeddingModel?.trim() && queryText.trim().length > 2) {
+    try {
+      const semanticCandidates = await semanticPrefilter(modelConfig, queryText, candidates);
+      if (semanticCandidates.length > 0) {
+        reviewCandidates = semanticCandidates;
+        new Notice(`🧭 Эмбеддинги отобрали для проверки: ${semanticCandidates.length} из ${candidates.length}`);
+      }
+    } catch {
+      // Если embedding-модель недоступна, LLM проверяет исходный список.
+    }
+  }
+
   if (modelConfig && queryText.trim().length > 2) {
     try {
       const apiKey = modelConfig.apiKey || '';
       const baseUrl = modelConfig.baseUrl || 'http://127.0.0.1:1234';
       const provider = createProvider(modelConfig, apiKey, baseUrl);
-      const sourcesList = candidates
-        .map((c, i) => `${i + 1}. [${c.name}]: ${c.content.substring(0, 150)}`)
+      const sourcesList = reviewCandidates
+        .map((item, i) => `${i + 1}. [${item.candidate.name}]: ${item.excerpt.substring(0, SEMANTIC_EXCERPT_CHARS)}`)
         .join('\n');
       const emptyInstruction = allowEmpty ? 'If none match, output 0.' : 'If none match, output all numbers.';
 
@@ -103,10 +173,11 @@ export async function filterCandidatesAsync<T extends { name: string; content: s
 
       const numbers = (responseText.match(/\d+/g) || []).map(Number);
       const selectedIndexSet = new Set(numbers.map(n => n - 1));
-      const level2Filtered = candidates.filter((_, idx) => selectedIndexSet.has(idx));
-      if (level2Filtered.length > 0 && level2Filtered.length < candidates.length) {
+      const level2Filtered = reviewCandidates.filter((_, idx) => selectedIndexSet.has(idx));
+      const reduced = level2Filtered.length < reviewCandidates.length || reviewCandidates.length < candidates.length;
+      if (level2Filtered.length > 0 && reduced) {
         new Notice(`🎯 ИИ-фильтр выбрал источники: ${level2Filtered.length} из ${candidates.length}`);
-        return level2Filtered;
+        return level2Filtered.sort((a, b) => a.originalIndex - b.originalIndex).map(item => item.candidate);
       }
       if (allowEmpty && level2Filtered.length === 0) return [];
     } catch {
@@ -114,5 +185,7 @@ export async function filterCandidatesAsync<T extends { name: string; content: s
     }
   }
 
-  return allowEmpty ? [] : candidates;
+  return allowEmpty ? [] : reviewCandidates
+    .sort((a, b) => a.originalIndex - b.originalIndex)
+    .map(item => item.candidate);
 }

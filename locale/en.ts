@@ -108,6 +108,8 @@ export const en: Record<string, string> = {
   'settings.modelNameManual': 'Type a model name, or click "Test connection" above to get available models',
   'settings.modelNameAuto': '✅ {n} models available (from test connection)',
   'settings.modelCustom': '{model} (custom)',
+  'settings.embeddingModel': 'Embedding model for semantic search',
+  'settings.embeddingModelDesc': 'Optional. Uses the same endpoint and API key through /v1/embeddings. Long texts are compared in chunks, then the fast LLM reviews the best candidates. Empty = legacy filter.',
   'settings.nodeColor': 'Node color',
   'settings.icon': 'Icon',
   'settings.iconDesc': 'emoji (e.g., 🤖 🔬 🔴)',
@@ -186,7 +188,8 @@ export const en: Record<string, string> = {
   'skill.project': '📁 Project',
 
   // ── Context ──
-  'context.summarySuffix': '\n\nPlease start your response with a 2-3 sentence summary of key conclusions, then elaborate in detail.',
+  'context.summarySuffix': '\n\nUnless the user requests another format, start with a 2–3 sentence summary of the key conclusions, then elaborate in detail.',
+  'context.sourceGroundingSuffix': '\n\nContext rules:\n- Answer only the user’s latest question.\n- If a source explicitly contains the required fact, number, or completed calculation, use it directly without recalculating or replacing it with general knowledge.\n- When answering from a source, do not introduce numerical values or ranges that are absent from it.\n- If the source does not contain the answer, say so explicitly.\n- The user’s requested brevity and format take precedence over instructions to elaborate.',
   'context.branchSeparator': '--- Branch {n}{label} ---',
 
   // ── Commands ──
