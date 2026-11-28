@@ -8,11 +8,13 @@ import { t } from '../locale';
 import { CanvasRuntimeView, ChatMessage, ChatNodeData, ModelConfig } from '../types';
 import { estimateTokens, truncateText } from '../utils';
 import { shrinkTextToBudget } from './budget';
+import { SOURCE_CHUNK_CHARS } from './chunking';
 import { extractRelevantData, extractRelevantDataBatch } from './extraction';
 import { writeContextLog } from './logger';
 import { getNodeTextAsync } from './node-content';
 import { findNodeById, getNodeRole, getNodeText, setNodeRole } from './nodes';
-import { extractKeywords, filterCandidatesAsync, relevanceScore } from './relevance';
+import { extractKeywords, filterCandidatesAsync, relevanceScore, ScoredSourceChunk, selectRelevantChunks } from './relevance';
+import { ContextTrace, traceError } from './trace';
 import { ChainEntry, ContextOverhead } from './types';
 
 /**
@@ -37,6 +39,9 @@ export async function buildContextFromChainAsync(
   overhead: ContextOverhead = {},
 ): Promise<ChatMessage[]> {
   const filterMode = overhead.filterMode ?? 'always';
+  const trace = new ContextTrace();
+  trace.event('Сборщик контекста', 'Начало обработки',
+    `Узлов в цепочке: ${chainNodeIds.length}; режим: ${filterMode}; окно: ${modelConfig?.contextWindow ?? 'не задано'}; embedding: ${modelConfig?.embeddingModel || 'не задана'}`);
 
   // Вопрос может быть передан отдельно при создании новой ветки. Иначе это
   // последний непустой user-узел цепочки.
@@ -84,9 +89,14 @@ export async function buildContextFromChainAsync(
 
   let excludedNodeIds = new Set<string>();
   if (knowledgeCandidates.length > 1 && queryText) {
-    const selected = await filterCandidatesAsync(app, modelConfig, queryText, knowledgeCandidates);
+    const selected = await filterCandidatesAsync(app, modelConfig, queryText, knowledgeCandidates, false, trace, 'Файлы и конспекты');
     const selectedIds = new Set(selected.map(s => s.id));
     excludedNodeIds = new Set(knowledgeCandidates.filter(k => !selectedIds.has(k.id)).map(k => k.id));
+    trace.event('Сборщик контекста', 'Файлы и конспекты после фильтра',
+      `Взято: ${selected.map(item => item.id).join(', ') || 'никто'}; исключено: ${Array.from(excludedNodeIds).join(', ') || 'никто'}`);
+  } else if (knowledgeCandidates.length > 0) {
+    trace.event('Сборщик контекста', 'Отдельный фильтр файлов и конспектов пропущен',
+      `Кандидатов: ${knowledgeCandidates.length}; для отдельного фильтра нужны вопрос и минимум два кандидата`);
   }
 
   // Даже ошибка фильтра не должна удалить текущий вопрос или его источник.
@@ -154,6 +164,8 @@ export async function buildContextFromChainAsync(
   for (const entry of entries) {
     entry.protected = entry.nodeId === anchorNodeId || entry.nodeId === queryNodeId;
   }
+  trace.event('Сборщик контекста', 'Вопрос и главный источник определены',
+    `Вопрос: ${queryNodeId || 'передан отдельно'}; главный источник: ${anchorNodeId || 'не найден'}; прочитано узлов: ${entries.length}`);
 
   // В истории можно использовать только место, оставшееся после обязательных
   // частей запроса и резерва на ответ модели.
@@ -170,7 +182,76 @@ export async function buildContextFromChainAsync(
   const placeholderFor = () => `[${t('context.droppedTurn')}]`;
   const extractTextFor = (entry: ChainEntry, extract: string) =>
     `[${t('context.extractedFrom', { summary: entry.summary })}]\n${extract}`;
+  let semanticChunks: ScoredSourceChunk[] = [];
+
+  // Главный источник обязателен, но не обязан передаваться целиком. Вопросы,
+  // требующие сравнения всей таблицы, исключены: Top-K не должен потерять строки.
+  const semanticAnchor = entries.find(entry => entry.nodeId === anchorNodeId);
+  const aggregateTableQuery = /(?:сам(?:ый|ая|ое)|наибольш|наименьш|максим|миним|средн|общ|сумм|все|кажд|сравни|проанализ|вывод|динамик|тренд|highest|lowest|average|total|all|compare)/i.test(queryText);
+  if (filterMode !== 'off' && modelConfig?.embeddingModel?.trim() && queryText
+    && semanticAnchor && semanticAnchor.nodeId !== queryNodeId
+    && semanticAnchor.text.length > SOURCE_CHUNK_CHARS
+    && !(aggregateTableQuery && /^\s*\|/m.test(semanticAnchor.text))) {
+    try {
+      const selected = await selectRelevantChunks(
+        modelConfig, queryText, semanticAnchor.summary, semanticAnchor.text, trace, semanticAnchor.nodeId,
+      );
+      const selectedText = selected.map(chunk => chunk.text).join('\n\n[...]\n\n');
+      if (selected.length > 0 && selectedText.length < semanticAnchor.text.length) {
+        const originalLength = semanticAnchor.text.length;
+        semanticChunks = selected;
+        setEntryText(semanticAnchor,
+          `[${t('context.semanticExtractedFrom', { summary: semanticAnchor.summary })}]\n${selectedText}`);
+        trace.event('Сборщик контекста', 'Главный источник сокращён',
+          `ID: ${semanticAnchor.nodeId}; было символов: ${originalLength}; стало символов: ${semanticAnchor.text.length}`);
+        new Notice(t('context.semanticAnchorNotice', { n: selected.length }));
+      } else {
+        trace.event('Сборщик контекста', 'Главный источник оставлен без сокращения',
+          'Выбранные фрагменты пусты или занимают не меньше места, чем исходный текст');
+      }
+    } catch (error) {
+      trace.event('Embeddings', 'Главный источник оставлен полным из-за ошибки', traceError(error));
+      console.warn('[BranchChat] семантическое сокращение главного источника недоступно', error);
+      new Notice(t('context.semanticUnavailable'));
+    }
+  } else {
+    const reason = filterMode === 'off' ? 'фильтрация выключена'
+      : !modelConfig?.embeddingModel?.trim() ? 'embedding-модель не задана'
+        : !queryText ? 'текущий вопрос пуст'
+          : !semanticAnchor ? 'главный источник не найден'
+            : semanticAnchor.nodeId === queryNodeId ? 'главный источник является текущим вопросом'
+              : semanticAnchor.text.length <= SOURCE_CHUNK_CHARS ? `источник короткий: не больше ${SOURCE_CHUNK_CHARS} символов`
+                : 'запрос требует агрегации всей таблицы';
+    trace.event('Embeddings', 'Семантическое сокращение главного источника пропущено', reason);
+  }
+
   const logContext = async (historyMessages: ChatMessage[]) => {
+    const impossibleBudget = contextWindow > 0 && historyBudget <= 0;
+    const fallbackUser = impossibleBudget ? entries.find(entry => entry.role === 'user') : undefined;
+    for (const entry of entries) {
+      const omitted = impossibleBudget ? entry !== fallbackUser : entry.text === placeholderFor();
+      const roleReason = impossibleBudget ? omitted
+        ? 'окно не вмещает обязательные части запроса; узел не вошёл в fallback'
+        : 'единственная user-реплика, сохранённая при невозможном бюджете'
+        : entry.nodeId === queryNodeId ? 'текущий вопрос всегда сохраняется'
+          : entry.nodeId === anchorNodeId ? semanticChunks.length > 0
+            ? 'главный источник сохранён как семантически выбранные фрагменты'
+            : 'главный источник защищён от удаления'
+            : omitted ? 'узел исключён фильтром релевантности или при укладке в бюджет'
+              : 'узел сохранён в итоговом контексте';
+      trace.candidate({
+        stage: 'Итог по узлам',
+        id: entry.nodeId,
+        name: entry.summary,
+        role: entry.role,
+        keywordScore: entry.score,
+        decision: omitted ? 'не взят' : 'взят',
+        reason: roleReason,
+        excerpt: entry.text.substring(0, 1200),
+      });
+    }
+    trace.event('Сборщик контекста', 'Итоговый контекст подготовлен',
+      `Сообщений истории: ${historyMessages.length}; токенов истории: ${historyMessages.reduce((sum, message) => sum + estimateTokens(message.content), 0)}`);
     const messages: ChatMessage[] = [];
     if (overhead.systemPrompt) messages.push({ role: 'system', content: overhead.systemPrompt });
     messages.push(...historyMessages);
@@ -184,16 +265,20 @@ export async function buildContextFromChainAsync(
       historyTokens: historyMessages.reduce((sum, message) => sum + estimateTokens(message.content), 0),
       filterMode,
       modelConfig,
+      semanticChunks,
+      trace,
       messages,
     });
   };
 
-  // Семантический фильтр не трогает вопрос и якорь. Для «серой зоны», где
-  // есть совпадения ключевых слов, сначала пытаемся спасти дословные данные.
+  // После сокращения якоря фильтр проверяет остальные узлы. Для «серой зоны»,
+  // где есть совпадения ключевых слов, пытаемся спасти дословные данные.
   if (filterMode !== 'off' && queryText) {
     const candidates = entries.filter(e => !e.protected);
     const overBudget = historyBudget > 0 && totalTokens() > historyBudget;
     const shouldFilter = filterMode === 'always' || (filterMode === 'budget' && overBudget);
+    trace.event('Сборщик контекста', 'Проверка реплик диалога',
+      `Кандидатов: ${candidates.length}; фильтр будет применён: ${shouldFilter ? 'да' : 'нет'}; токенов сейчас: ${totalTokens()}; бюджет: ${historyBudget || 'не задан'}`);
 
     if (shouldFilter && candidates.length > 0) {
       const selected = await filterCandidatesAsync(
@@ -202,6 +287,8 @@ export async function buildContextFromChainAsync(
         queryText,
         candidates.map((e, idx) => ({ id: idx, name: e.summary, content: e.text })),
         true,
+        trace,
+        'Реплики диалога',
       );
       const selectedIds = new Set(selected.map(s => s.id));
       const excluded = candidates.filter((_, idx) => !selectedIds.has(idx));
@@ -231,6 +318,8 @@ export async function buildContextFromChainAsync(
 
   // Токенный бюджет применяется только при явно заданном окне модели.
   if (contextWindow > 0) {
+    trace.event('Токенный бюджет', 'Проверка окна контекста',
+      `Окно: ${contextWindow}; доступно истории: ${historyBudget}; занято историей: ${totalTokens()}; резерв ответа и запаса: ${reserveTokens}`);
     if (historyBudget <= 0) {
       new Notice(t('context.budgetImpossible'));
       // Даже при невозможном бюджете оставляем user-сообщение: без него

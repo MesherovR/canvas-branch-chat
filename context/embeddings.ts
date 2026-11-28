@@ -1,5 +1,6 @@
 import { requestUrl } from 'obsidian';
 import { ModelConfig } from '../types';
+import { ContextTrace, traceError } from './trace';
 
 const EMBEDDING_BATCH_SIZE = 32;
 const EMBEDDING_CACHE_LIMIT = 512;
@@ -54,7 +55,7 @@ export function clearEmbeddingCache(): void {
 }
 
 /** Получает векторы через тот же OpenAI-совместимый сервер, что и основная LLM. */
-export async function embedTexts(model: ModelConfig, texts: string[]): Promise<number[][]> {
+export async function embedTexts(model: ModelConfig, texts: string[], trace?: ContextTrace): Promise<number[][]> {
   if (!model.embeddingModel?.trim()) throw new Error('Embedding model is not configured');
   const result = new Array<number[]>(texts.length);
   const missing: { index: number; text: string; key: string }[] = [];
@@ -65,19 +66,31 @@ export async function embedTexts(model: ModelConfig, texts: string[]): Promise<n
     if (cached) result[index] = cached;
     else missing.push({ index, text, key });
   });
+  trace?.event('Embedding API', 'Подготовка векторов',
+    `Модель: ${model.embeddingModel}; текстов: ${texts.length}; из кэша: ${texts.length - missing.length}; запросить: ${missing.length}`);
 
   for (let offset = 0; offset < missing.length; offset += EMBEDDING_BATCH_SIZE) {
     const batch = missing.slice(offset, offset + EMBEDDING_BATCH_SIZE);
-    const response = await requestUrl({
-      url: embeddingsUrl(model.baseUrl),
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json;charset=utf-8',
-        'Authorization': `Bearer ${model.apiKey || 'local'}`,
-      },
-      body: JSON.stringify({ model: model.embeddingModel, input: batch.map(item => item.text) }),
-      throw: false,
-    });
+    trace?.event('Embedding API', 'Запрос /v1/embeddings',
+      `Пакет ${offset + 1}–${offset + batch.length}; текстов: ${batch.length}`);
+    let response;
+    try {
+      response = await requestUrl({
+        url: embeddingsUrl(model.baseUrl),
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json;charset=utf-8',
+          'Authorization': `Bearer ${model.apiKey || 'local'}`,
+        },
+        body: JSON.stringify({ model: model.embeddingModel, input: batch.map(item => item.text) }),
+        throw: false,
+      });
+    } catch (error) {
+      trace?.event('Embedding API', 'Ошибка запроса', traceError(error));
+      throw error;
+    }
+    trace?.event('Embedding API', 'Ответ /v1/embeddings',
+      `HTTP ${response.status}; получено векторов: ${Array.isArray(response.json?.data) ? response.json.data.length : 0}`);
     if (response.status !== 200) {
       throw new Error(`Embeddings API error: ${response.status} ${response.text.slice(0, 200)}`);
     }

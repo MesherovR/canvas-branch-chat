@@ -190,6 +190,9 @@ export const en: Record<string, string> = {
   // ── Context ──
   'context.summarySuffix': '\n\nUnless the user requests another format, start with a 2–3 sentence summary of the key conclusions, then elaborate in detail.',
   'context.sourceGroundingSuffix': '\n\nContext rules:\n- Answer only the user’s latest question.\n- If a source explicitly contains the required fact, number, or completed calculation, use it directly without recalculating or replacing it with general knowledge.\n- When answering from a source, do not introduce numerical values or ranges that are absent from it.\n- If the source does not contain the answer, say so explicitly.\n- The user’s requested brevity and format take precedence over instructions to elaborate.',
+  'context.semanticExtractedFrom': '🧭 Verbatim excerpts from card "{summary}" selected by meaning',
+  'context.semanticAnchorNotice': '🧭 Main source reduced to {n} excerpts',
+  'context.semanticUnavailable': '⚠️ Embedding model unavailable; keeping the full main source',
   'context.branchSeparator': '--- Branch {n}{label} ---',
 
   // ── Commands ──

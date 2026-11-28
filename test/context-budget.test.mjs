@@ -27,6 +27,8 @@
  *   S. Итоговый контекст пишется в отдельный лог без API-ключей
  *   T. Системный промпт сохраняет готовый результат источника и краткость вопроса
  *   U. Эмбеддинги находят куски и сокращают список перед проверкой LLM
+ *   V. Главный источник сокращается до нужных фрагментов; таблица для агрегации целая
+ *   W. Диагностический лог показывает вызовы, оценки, решения и ошибки
  */
 
 import * as esbuild from 'esbuild';
@@ -650,6 +652,155 @@ try {
     check('ошибка embeddings возвращает безопасный исходный список', fallback.length === candidates.length);
     global.__embeddingFail = false;
     global.__filterResponse = undefined;
+  }
+
+  // ---------- V. Семантическое сокращение обязательного главного источника ----------
+  console.log('\n📦 V. Главный источник сокращается, старый диалог не спасается одним словом');
+  {
+    clearEmbeddingCache();
+    clearExtractCache();
+    global.__embeddingCalls = 0;
+    global.__embeddingBodies = [];
+    global.__embeddingFail = false;
+    global.__filterResponse = undefined;
+    global.__extractResponse = undefined;
+
+    const startMarker = `${filler('введение', 2)} UNIQUE_START_MUST_NOT_REACH_FINAL_CONTEXT`;
+    const supportingFact = 'В 100 г яблок содержится около 7 мг витамина C.';
+    const finalFact = 'Для суточной нормы витамина C необходимо порядка 2 кг яблок.';
+    const article = `${startMarker}\n\n${filler('ботанику', 100)}\n\n${supportingFact}\n\n${finalFact}`;
+    const question = 'Сколько нужно съесть кг яблок для заполнения витамина C? Отвечай коротко.';
+    const specs = [
+      { id: 'article', role: 'user', text: article },
+      { id: 'question', role: 'user', text: question },
+    ];
+    const files = [];
+    const app = {
+      vault: {
+        getAbstractFileByPath: () => null,
+        createFolder: async () => {},
+        create: async (path, content) => { files.push({ path, content }); },
+      },
+    };
+    const semanticModel = {
+      baseUrl: '', apiKey: 'DO_NOT_LOG', embeddingModel: 'test-embedding',
+      alias: 'test', model: 'test-model',
+    };
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(app, canvas, specs.map(s => s.id), 3, 500, semanticModel,
+      { systemPrompt: SYS, filterMode: 'always' });
+    const anchor = msgs.find(message => message.content.includes(finalFact));
+
+    check('главный источник действительно длинный', article.length > 2400);
+    check('финальный ответ содержит готовый вывод про 2 кг', !!anchor);
+    check('начало статьи не занимает место в сокращённом источнике', !msgs.some(message => message.content.includes(startMarker)));
+    check('сокращение работает даже без заданного окна контекста', !!anchor && anchor.content.length < article.length);
+    check('для главного источника вызваны embeddings', global.__embeddingCalls === 1);
+    check('текущий вопрос остаётся полным', msgs[msgs.length - 1].content === question);
+    check('лог содержит выбранные фрагменты и их оценки', files[0]?.content.includes('## Семантический выбор главного источника')
+      && files[0]?.content.includes('сходство 1.0000') && files[0]?.content.includes(finalFact));
+    check('лог содержит embedding-модель, но не API-ключ', files[0]?.content.includes('Embedding-модель: test-embedding')
+      && !files[0]?.content.includes('DO_NOT_LOG'));
+
+    clearEmbeddingCache();
+    global.__filterResponse = '0';
+    global.__filterBody = undefined;
+    const oldDialogueSpecs = [
+      { id: 'old-question', role: 'user', text: 'А сколько выручка в марте?' },
+      { id: 'old-answer', role: 'assistant', text: 'В марте выручка составила 98000.' },
+      { id: 'article', role: 'user', text: `${supportingFact} ${finalFact}` },
+      { id: 'question', role: 'user', text: question },
+    ];
+    const oldDialogueCanvas = makeCanvas(oldDialogueSpecs);
+    const filteredMsgs = await buildContextFromChainAsync(undefined, oldDialogueCanvas, oldDialogueSpecs.map(s => s.id), 3, 500, semanticModel,
+      { filterMode: 'always' });
+    check('общее слово "сколько" не сохраняет старую финансовую реплику', !filteredMsgs.some(message => /выручк|98000/i.test(message.content)));
+    check('проверяющая LLM получила старый диалог и вернула 0', !!global.__filterBody);
+    check('главный источник и текущий вопрос не удалены', filteredMsgs.some(message => message.content.includes(finalFact))
+      && filteredMsgs[filteredMsgs.length - 1].content === question);
+    global.__filterResponse = undefined;
+
+    clearEmbeddingCache();
+    global.__embeddingCalls = 0;
+    const fullTable = bigTable(120);
+    const tableSpecs = [
+      { id: 'table', role: 'user', text: fullTable },
+      { id: 'question', role: 'user', text: 'Какой самый прибыльный месяц?' },
+    ];
+    const tableCanvas = makeCanvas(tableSpecs);
+    const tableMsgs = await buildContextFromChainAsync(undefined, tableCanvas, tableSpecs.map(s => s.id), 3, 500, semanticModel,
+      { filterMode: 'always' });
+    check('таблица для сравнения месяцев передана целиком', tableMsgs.some(message => message.content === fullTable));
+    check('семантический Top-K не выбрасывает строки агрегатного запроса', global.__embeddingCalls === 0
+      && tableMsgs.some(message => message.content.includes('| Месяц 120 |')));
+  }
+
+  // ---------- W. Диагностика всего конвейера в реальном файле лога ----------
+  console.log('\n📦 W. Лог объясняет вызовы, оценки, отброшенные данные и ошибки');
+  {
+    const files = [];
+    const app = {
+      vault: {
+        getAbstractFileByPath: () => null,
+        createFolder: async () => {},
+        create: async (path, content) => { files.push({ path, content }); },
+      },
+    };
+    const semanticModel = {
+      baseUrl: '', apiKey: 'DO_NOT_LOG', embeddingModel: 'test-embedding',
+      alias: 'test', model: 'test-model',
+    };
+    const startMarker = `${filler('введение', 2)} UNIQUE_REJECTED_CHUNK`;
+    const finalFact = 'Для суточной нормы витамина C необходимо порядка 2 кг яблок.';
+    const article = `${startMarker}\n\n${filler('ботанику', 100)}\n\n${finalFact}`;
+    const question = 'Сколько нужно съесть кг яблок для заполнения витамина C?';
+    const specs = [
+      { id: 'old-question', role: 'user', text: 'А сколько выручка в марте?' },
+      { id: 'old-answer', role: 'assistant', text: 'В марте выручка составила 98000.' },
+      { id: 'article', role: 'user', text: article },
+      { id: 'question', role: 'user', text: question },
+    ];
+
+    clearEmbeddingCache();
+    clearExtractCache();
+    global.__embeddingFail = false;
+    global.__filterResponse = '0';
+    global.__extractResponse = undefined;
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(app, canvas, specs.map(s => s.id), 3, 500, semanticModel,
+      { systemPrompt: SYS, filterMode: 'always' });
+    const log = files[0]?.content || '';
+
+    check('лог явно помечен новым диагностическим форматом', log.includes('Диагностический формат: 2'));
+    check('видны запрос и ответ Embedding API', log.includes('Embedding API: Запрос /v1/embeddings')
+      && log.includes('Embedding API: Ответ /v1/embeddings') && log.includes('HTTP 200'));
+    check('виден сырой ответ проверяющей LLM', log.includes('Проверяющая LLM: Реплики диалога: сырой ответ')
+      && /сырой ответ[\s\S]*?~~~~text\n0\n~~~~/.test(log));
+    check('старая финансовая реплика записана как невзятая', log.includes('Итог по узлам: НЕ ВЗЯТ')
+      && log.includes('old-answer') && log.includes('98000'));
+    check('у каждого куска есть оценка, решение и причина', log.includes('## Оценки всех фрагментов главного источника')
+      && /фрагмент \d+: ВЗЯТ/.test(log) && /фрагмент \d+: НЕ ВЗЯТ/.test(log)
+      && log.includes('лучший фрагмент') && log.includes('Сходство: 1.0000'));
+    check('отброшенный кусок доступен для диагностики, но не отправлен модели', log.includes(startMarker)
+      && !msgs.some(message => message.content.includes(startMarker)));
+    check('нужный факт записан как взятый и дошёл до модели', log.includes(finalFact)
+      && msgs.some(message => message.content.includes(finalFact)));
+    check('диагностический лог не раскрывает API-ключ', !log.includes('DO_NOT_LOG'));
+
+    clearEmbeddingCache();
+    global.__embeddingFail = true;
+    global.__filterResponse = undefined;
+    const failureSpecs = [specs[2], specs[3]];
+    const failureCanvas = makeCanvas(failureSpecs);
+    const failureMsgs = await buildContextFromChainAsync(app, failureCanvas, failureSpecs.map(s => s.id), 3, 500, semanticModel,
+      { filterMode: 'always' });
+    const failureLog = files[1]?.content || '';
+    check('сбой embeddings записан с конкретной причиной', failureLog.includes('Embedding API: Ошибка запроса')
+      && failureLog.includes('embedding model unavailable'));
+    check('при сбое лог прямо сообщает, что источник оставлен полным', failureLog.includes('Главный источник оставлен полным из-за ошибки')
+      && failureMsgs.some(message => message.content === article));
+    check('ошибка диагностики не мешает отправке текущего вопроса', failureMsgs[failureMsgs.length - 1].content === question);
+    global.__embeddingFail = false;
   }
 } finally {
   fs.rmSync(stubPath, { force: true });

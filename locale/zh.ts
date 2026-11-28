@@ -190,6 +190,9 @@ export const zh: Record<string, string> = {
   // ── 上下文 ──
   'context.summarySuffix': '\n\n如果用户未指定其他格式，请先用 2–3 句话概括核心结论，然后再展开详细说明。',
   'context.sourceGroundingSuffix': '\n\n上下文使用规则：\n- 只回答用户最后一个问题。\n- 如果来源直接给出所需事实、数字或现成计算结果，请直接采用，不要重新计算或用常识替换。\n- 根据来源回答时，不要添加来源中不存在的新数值或区间。\n- 如果来源没有答案，请明确说明。\n- 用户对简洁程度和格式的要求优先于详细展开的要求。',
+  'context.semanticExtractedFrom': '🧭 根据语义选择的卡片「{summary}」原文片段',
+  'context.semanticAnchorNotice': '🧭 主要来源已缩减为 {n} 个片段',
+  'context.semanticUnavailable': '⚠️ Embedding 模型不可用，保留完整主要来源',
   'context.branchSeparator': '--- 分支 {n}{label} ---',
 
   // ── 命令 ──
