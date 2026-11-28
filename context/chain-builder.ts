@@ -27,7 +27,7 @@ import { ChainEntry, ContextOverhead } from './types';
  * 5. Жертвует наименее полезными узлами и сжимает оставшиеся Markdown-блоки.
  *
  * Текущий вопрос всегда сохраняется. Если его родитель — старый короткий
- * вопрос, якорем становится наиболее релевантный содержательный предок.
+ * вопрос или разговорный ответ, якорем может стать более подходящий предок.
  */
 export async function buildContextFromChainAsync(
   app: App | undefined,
@@ -148,18 +148,37 @@ export async function buildContextFromChainAsync(
     });
   }
 
-  // Старый вопрос-родитель не является полезным источником сам по себе.
-  // Ищем вместо него предка с наибольшим совпадением по текущему вопросу.
+  // Короткий вопрос или разговорный ответ перед новым вопросом не всегда
+  // является главным источником. Небольшие таблицы при этом не пересматриваем.
   const isShortQuestion = (entry: ChainEntry) => entry.role === 'user'
     && entry.text.length <= 500
     && !entry.text.includes('\n')
     && /[?？]|^(?:как|когда|где|почему|зачем|что|кто|сколько|расскажи|объясни|ответь|напиши|сделай|проанализируй|сравни|перечисли|посчитай|вычисли|what|when|where|why|how|explain|write|analyze)\b/i.test(entry.text.trim());
+  const isShortConversationalAnswer = (entry: ChainEntry) => entry.role === 'assistant'
+    && entry.text.length <= 500
+    && !/^\s*\|/m.test(entry.text);
   const currentAnchor = entries.find(entry => entry.nodeId === anchorNodeId);
-  if (currentAnchor && currentAnchor.nodeId !== queryNodeId && isShortQuestion(currentAnchor)) {
+  if (currentAnchor && currentAnchor.nodeId !== queryNodeId
+    && (isShortQuestion(currentAnchor) || isShortConversationalAnswer(currentAnchor))) {
     const bestSource = entries
       .filter(entry => entry.nodeId !== queryNodeId && entry.nodeId !== anchorNodeId && !isShortQuestion(entry))
-      .reduce<ChainEntry | null>((best, entry) => !best || entry.score > best.score ? entry : best, null);
-    if (bestSource && bestSource.score > 0) anchorNodeId = bestSource.nodeId;
+      .reduce<ChainEntry | null>((best, entry) => {
+        if (!best || entry.score > best.score) return entry;
+        if (entry.score < best.score) return best;
+        return entry.text.length > best.text.length ? entry : best;
+      }, null);
+    const shouldReplace = bestSource && bestSource.score > 0 && (
+      isShortQuestion(currentAnchor)
+      || (bestSource.text.length > SOURCE_CHUNK_CHARS
+        && bestSource.score >= currentAnchor.score
+        && bestSource.text.length > currentAnchor.text.length)
+    );
+    if (shouldReplace) {
+      const previousAnchorNodeId = anchorNodeId;
+      anchorNodeId = bestSource.nodeId;
+      trace.event('Сборщик контекста', 'Главный источник пересмотрен',
+        `Был: ${previousAnchorNodeId}; стал: ${anchorNodeId}; прежний источник: короткая ${currentAnchor.role === 'assistant' ? 'ответная реплика' : 'реплика вопроса'}; словесная оценка нового источника: ${bestSource.score.toFixed(4)}`);
+    }
   }
   for (const entry of entries) {
     entry.protected = entry.nodeId === anchorNodeId || entry.nodeId === queryNodeId;

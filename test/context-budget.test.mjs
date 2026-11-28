@@ -29,6 +29,7 @@
  *   U. Эмбеддинги находят куски и сокращают список перед проверкой LLM
  *   V. Главный источник сокращается до нужных фрагментов; таблица для агрегации целая
  *   W. Диагностический лог показывает вызовы, оценки, решения и ошибки
+ *   X. Короткий старый ответ не остаётся якорем после смены темы на статью
  */
 
 import * as esbuild from 'esbuild';
@@ -801,6 +802,54 @@ try {
       && failureMsgs.some(message => message.content === article));
     check('ошибка диагностики не мешает отправке текущего вопроса', failureMsgs[failureMsgs.length - 1].content === question);
     global.__embeddingFail = false;
+  }
+
+  // ---------- X. Короткий старый ответ не должен оставаться якорем после смены темы ----------
+  console.log('\n📦 X. Статья заменяет короткий финансовый ответ в роли главного источника');
+  {
+    const files = [];
+    const app = {
+      vault: {
+        getAbstractFileByPath: () => null,
+        createFolder: async () => {},
+        create: async (path, content) => { files.push({ path, content }); },
+      },
+    };
+    const semanticModel = {
+      baseUrl: '', apiKey: 'DO_NOT_LOG', embeddingModel: 'test-embedding',
+      alias: 'test', model: 'test-model',
+    };
+    const startMarker = `Статья для чтения. ${filler('введение', 2)} UNIQUE_OLD_ANCHOR_START`;
+    const finalFact = 'Для полного удовлетворения суточной потребности в витамине C необходимо порядка 2 кг яблок.';
+    const article = `${startMarker}\n\n${filler('ботанику', 100)}\n\n${finalFact}`;
+    const question = 'Сколько нужно съесть кг яблок для заполнения витамина C? Отвечай коротко.';
+    const specs = [
+      { id: 'article', role: 'user', text: article },
+      { id: 'old-question', role: 'user', text: 'А сколько выручка в марте?' },
+      { id: 'old-answer', role: 'assistant', text: 'В марте выручка составила 98000. Для других месяцев нужна таблица.' },
+      { id: 'question', role: 'user', text: question },
+    ];
+
+    clearEmbeddingCache();
+    clearExtractCache();
+    global.__embeddingFail = false;
+    global.__filterResponse = '0';
+    global.__extractResponse = undefined;
+    const canvas = makeCanvas(specs);
+    const msgs = await buildContextFromChainAsync(app, canvas, specs.map(s => s.id), 3, 500, semanticModel,
+      { systemPrompt: SYS, filterMode: 'always' });
+    const log = files[0]?.content || '';
+
+    check('статья выбрана главным источником вместо непосредственного старого ответа', log.includes('- ID главного источника: article'));
+    check('смена якоря со старого ответа на статью записана в лог', log.includes('Главный источник пересмотрен')
+      && log.includes('Был: old-answer; стал: article'));
+    check('статья семантически сокращена, а готовый факт про 2 кг сохранён', log.includes('Главный источник сокращён')
+      && msgs.some(message => message.content.includes(finalFact)));
+    check('начало длинной статьи не отправлено модели', !msgs.some(message => message.content.includes(startMarker)));
+    check('старый ответ про выручку не защищён и отсутствует в контексте', !msgs.some(message => /выручк|98000/i.test(message.content))
+      && /Итог по узлам: НЕ ВЗЯТ[\s\S]*?ID: old-answer/.test(log));
+    check('текущий вопрос сохранён после пересмотра якоря', msgs[msgs.length - 1].content === question);
+    global.__filterResponse = undefined;
   }
 } finally {
   fs.rmSync(stubPath, { force: true });
