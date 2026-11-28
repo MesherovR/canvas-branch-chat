@@ -22,3 +22,4 @@ data.json
 .DS_Store
 article-v0.1.0.md
 assets/
+.aider*
