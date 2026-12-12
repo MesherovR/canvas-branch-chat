@@ -312,7 +312,7 @@ export async function buildContextFromChainAsync(
       const selectedIds = new Set(selected.map(s => s.id));
       const excluded = candidates.filter((_, idx) => !selectedIds.has(idx));
       const grayZone = excluded.filter(entry => entry.score > 0);
-      const extracts = await extractRelevantDataBatch(modelConfig, queryText, grayZone);
+      const extracts = await extractRelevantDataBatch(modelConfig, queryText, grayZone, trace);
 
       let extractedCount = 0;
       let grayZoneTokens = 0;
@@ -363,7 +363,7 @@ export async function buildContextFromChainAsync(
         if (entry.text === placeholderFor()) continue;
 
         if (entry.score > 0) {
-          const extract = await extractRelevantData(modelConfig, queryText, entry);
+          const extract = await extractRelevantData(modelConfig, queryText, entry, trace);
           if (extract) {
             const newText = extractTextFor(entry, extract);
             if (estimateTokens(newText) < entry.tokens) {
@@ -382,7 +382,7 @@ export async function buildContextFromChainAsync(
       // проверенные дословные фрагменты вместо удаления всего источника.
       const anchorEntry = entries.find(entry => entry.nodeId === anchorNodeId);
       if (totalTokens() > historyBudget && anchorEntry && anchorEntry.tokens > historyBudget) {
-        const extract = await extractRelevantData(modelConfig, queryText, anchorEntry);
+        const extract = await extractRelevantData(modelConfig, queryText, anchorEntry, trace);
         if (extract) {
           const newText = extractTextFor(anchorEntry, extract);
           if (estimateTokens(newText) < anchorEntry.tokens) {

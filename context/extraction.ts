@@ -6,6 +6,7 @@
 import { createProvider } from '../providers';
 import { ChatMessage, ModelConfig } from '../types';
 import { extractKeywords, relevanceScore } from './relevance';
+import { ContextTrace, traceError } from './trace';
 import { ChainEntry } from './types';
 
 const EXTRACT_CACHE_LIMIT = 50;
@@ -140,17 +141,23 @@ function excerptForExtraction(text: string, queryText: string, maxChars: number)
 /**
  * Читает одну плашку. При недословном ответе использует безопасный фрагмент
  * самого источника; при сетевой ошибке возвращает null и не кэширует сбой.
+ * При переданном trace записывает запрос, сырой ответ и итоговое решение.
  */
 export async function extractRelevantData(
   modelConfig: ModelConfig | undefined,
   queryText: string,
   entry: ChainEntry,
+  trace?: ContextTrace,
 ): Promise<string | null> {
   if (!modelConfig || !queryText.trim()) return null;
 
   const cacheKey = extractCacheKey(entry, queryText, modelConfig);
   const cached = readExtractCache(cacheKey);
-  if (cached !== undefined) return cached || null;
+  if (cached !== undefined) {
+    trace?.event('Микро-экстрактор', 'Кэш: результат найден',
+      `Узел: ${entry.nodeId} (${entry.summary}); результат: ${cached || 'релевантных данных нет'}`);
+    return cached || null;
+  }
 
   let result = '';
   try {
@@ -166,20 +173,30 @@ export async function extractRelevantData(
       },
     ];
 
+    trace?.event('Микро-экстрактор', 'Запрос чтения',
+      `Модель: ${modelConfig.model || modelConfig.alias || 'не указана'}; узел: ${entry.nodeId} (${entry.summary})\n`
+      + `Запрос к модели:\n${microPrompt.map(message => `${message.role}:\n${message.content}`).join('\n\n---\n\n')}`);
+
     let responseText = '';
     await provider.streamChat(microPrompt, (token: string) => {
       responseText += token;
     }, undefined, { disableThinking: true, maxTokens: 1024 });
+    trace?.event('Микро-экстрактор', 'Сырой ответ', responseText || '(пустой ответ)');
 
     const parsed = parseVerbatimExtract(responseText, entry.text);
     if (parsed.kind === 'none') {
+      trace?.event('Микро-экстрактор', 'Релевантных данных не найдено', 'Модель вернула "-"');
       writeExtractCache(cacheKey, '');
       return null;
     }
     result = parsed.kind === 'data'
       ? parsed.text
       : excerptForExtraction(entry.text, queryText, EXTRACT_RESULT_CAP);
-  } catch {
+    trace?.event('Микро-экстрактор',
+      parsed.kind === 'data' ? 'Дословные данные приняты' : 'Ответ недословный, взят безопасный фрагмент источника',
+      result);
+  } catch (error) {
+    trace?.event('Микро-экстрактор', 'Ошибка чтения', traceError(error));
     return null;
   }
 
@@ -190,23 +207,31 @@ export async function extractRelevantData(
 /**
  * Читает несколько плашек одним запросом. Ответы разбираются по номерам
  * Source N и проверяются на дословность отдельно для каждого источника.
+ * При переданном trace записывает запрос, сырой ответ и решение по каждому источнику.
  */
 export async function extractRelevantDataBatch(
   modelConfig: ModelConfig | undefined,
   queryText: string,
   entries: ChainEntry[],
+  trace?: ContextTrace,
 ): Promise<Map<string, string>> {
   const results = new Map<string, string>();
   if (!modelConfig || !queryText.trim() || entries.length === 0) return results;
 
   const pending: ChainEntry[] = [];
+  let cacheHits = 0;
   for (const entry of entries) {
     const cached = readExtractCache(extractCacheKey(entry, queryText, modelConfig));
     if (cached !== undefined) {
+      cacheHits++;
       if (cached) results.set(entry.nodeId, cached);
     } else {
       pending.push(entry);
     }
+  }
+  if (cacheHits > 0) {
+    trace?.event('Микро-экстрактор', 'Кэш: часть результатов найдена',
+      `Из кэша: ${cacheHits} из ${entries.length} узлов; из них с данными: ${results.size}, без данных: ${cacheHits - results.size}`);
   }
   if (pending.length === 0) return results;
 
@@ -226,17 +251,24 @@ export async function extractRelevantDataBatch(
       },
     ];
 
+    trace?.event('Микро-экстрактор', 'Пакетный запрос чтения',
+      `Модель: ${modelConfig.model || modelConfig.alias || 'не указана'}; узлов: ${pending.length}\n`
+      + `Запрос к модели:\n${microPrompt.map(message => `${message.role}:\n${message.content}`).join('\n\n---\n\n')}`);
+
     let responseText = '';
     await provider.streamChat(microPrompt, (token: string) => {
       responseText += token;
     }, undefined, { disableThinking: true, maxTokens: 1024 });
+    trace?.event('Микро-экстрактор', 'Сырой ответ пакетного чтения', responseText || '(пустой ответ)');
 
+    const covered = new Set<number>();
     const markers = Array.from(responseText.matchAll(/^\s*(\d+)[:.]\s*/gm));
     for (let i = 0; i < markers.length; i++) {
       const marker = markers[i];
       const sourceIndex = Number(marker[1]) - 1;
       const entry = pending[sourceIndex];
       if (!entry || marker.index === undefined) continue;
+      covered.add(sourceIndex);
       const start = marker.index + marker[0].length;
       const end = markers[i + 1]?.index ?? responseText.length;
       const parsed = parseVerbatimExtract(responseText.substring(start, end), entry.text);
@@ -247,9 +279,32 @@ export async function extractRelevantDataBatch(
           : '';
       writeExtractCache(extractCacheKey(entry, queryText, modelConfig), result);
       if (result) results.set(entry.nodeId, result);
+      trace?.candidate({
+        stage: 'Микро-экстрактор: пакетное чтение',
+        id: entry.nodeId,
+        name: entry.summary,
+        decision: result ? 'взят' : 'не взят',
+        reason: parsed.kind === 'data'
+          ? 'Дословные строки приняты'
+          : parsed.kind === 'invalid'
+            ? 'Ответ недословный, взят безопасный фрагмент источника'
+            : 'Модель вернула "-": релевантных данных нет',
+        excerpt: result || undefined,
+      });
     }
-  } catch {
+    pending.forEach((entry, idx) => {
+      if (covered.has(idx)) return;
+      trace?.candidate({
+        stage: 'Микро-экстрактор: пакетное чтение',
+        id: entry.nodeId,
+        name: entry.summary,
+        decision: 'не взят',
+        reason: 'В ответе модели нет блока с этим номером источника',
+      });
+    });
+  } catch (error) {
     // Сбой не кэшируется: следующий запрос сможет повторить чтение.
+    trace?.event('Микро-экстрактор', 'Ошибка пакетного чтения', traceError(error));
   }
 
   return results;

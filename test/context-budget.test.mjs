@@ -29,6 +29,7 @@
  *   U. Эмбеддинги находят куски и сокращают список перед проверкой LLM
  *   V. Главный источник сокращается до нужных фрагментов; таблица для агрегации целая
  *   W. Диагностический лог показывает вызовы, оценки, решения и ошибки
+ *   W2. Микро-экстрактор записывает в лог запросы, сырые ответы и решения
  *   X. Короткий старый ответ не остаётся якорем после смены темы на статью
  */
 
@@ -802,6 +803,72 @@ try {
       && failureMsgs.some(message => message.content === article));
     check('ошибка диагностики не мешает отправке текущего вопроса', failureMsgs[failureMsgs.length - 1].content === question);
     global.__embeddingFail = false;
+  }
+
+  // ---------- W2. Микро-экстрактор оставляет след в диагностическом логе ----------
+  console.log('\n📦 W2. Лог показывает запросы, сырые ответы и решения микро-экстрактора');
+  {
+    const files = [];
+    const app = {
+      vault: {
+        getAbstractFileByPath: () => null,
+        createFolder: async () => {},
+        create: async (path, content) => { files.push({ path, content }); },
+      },
+    };
+    const specs = grayZoneSpecs();
+    const canvas = makeCanvas(specs);
+    const run = () => buildContextFromChainAsync(app, canvas, specs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+
+    clearExtractCache();
+    global.__notices = [];
+    global.__extractCalls = 0;
+    global.__filterResponse = '2';
+    global.__extractResponse = '1: | Июнь | 58000 |\n2: | Июнь | 168000 |';
+    await run();
+    const log = files[0]?.content || '';
+
+    check('в логе есть пакетный запрос экстрактора с обоими источниками',
+      log.includes('Микро-экстрактор: Пакетный запрос чтения')
+      && log.includes('Source 1:') && log.includes('Source 2:'));
+    check('в логе есть сырой ответ экстрактора', log.includes('Микро-экстрактор: Сырой ответ пакетного чтения')
+      && log.includes('| Июнь | 58000 |'));
+    check('источники с дословными строками записаны как взятые',
+      (log.match(/Микро-экстрактор: пакетное чтение: ВЗЯТ/g) || []).length === 2
+      && log.includes('Дословные строки приняты'));
+
+    await run();
+    const repeatLog = files[1]?.content || '';
+    check('повторный запрос берёт оба результата из кэша без сетевого вызова',
+      global.__extractCalls === 1 && repeatLog.includes('Микро-экстрактор: Кэш: часть результатов найдена'));
+
+    clearExtractCache();
+    global.__extractResponse = '1: | Июнь | 58000 |';
+    await run();
+    const partialLog = files[2]?.content || '';
+    check('источник без блока в ответе записан как невзятый с причиной',
+      partialLog.includes('Микро-экстрактор: пакетное чтение: НЕ ВЗЯТ')
+      && partialLog.includes('нет блока с этим номером источника'));
+
+    clearExtractCache();
+    global.__extractCalls = 0;
+    global.__filterResponse = undefined;
+    global.__extractResponse = '| Июнь | 168000 | 110000 | 58000 |';
+    const tableSpecs = chainSpecs({ tableRows: 400 });
+    const tableCanvas = makeCanvas(tableSpecs);
+    await buildContextFromChainAsync(app, tableCanvas, tableSpecs.map(s => s.id), 3, 500, model,
+      { systemPrompt: SYS, filterMode: 'always' });
+    const singleLog = files[3]?.content || '';
+    check('одиночное чтение записывает запрос и дословный результат',
+      singleLog.includes('Микро-экстрактор: Запрос чтения')
+      && singleLog.includes('Микро-экстрактор: Сырой ответ')
+      && singleLog.includes('Микро-экстрактор: Дословные данные приняты'));
+    check('каждый сетевой вызов экстрактора оставил след в логе',
+      global.__extractCalls === (singleLog.match(/Микро-экстрактор: Запрос чтения/g) || []).length
+        + (singleLog.match(/Микро-экстрактор: Пакетный запрос чтения/g) || []).length
+      && global.__extractCalls >= 1);
+    global.__extractResponse = undefined;
   }
 
   // ---------- X. Короткий старый ответ не должен оставаться якорем после смены темы ----------
