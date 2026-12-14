@@ -654,7 +654,6 @@ class SettingsTab extends PluginSettingTab {
       });
     }
 
-    // Отдельная embedding-модель использует тот же endpoint и API Key.
     new Setting(body)
       .setName(t('settings.embeddingModel'))
       .setDesc(t('settings.embeddingModelDesc'))
@@ -663,6 +662,17 @@ class SettingsTab extends PluginSettingTab {
         text.setValue(model.embeddingModel || '');
         text.onChange((value) => {
           void this.manager.updateModel(model.id, { embeddingModel: value.trim() || undefined });
+        });
+      });
+
+    new Setting(body)
+      .setName(t('settings.embeddingBaseUrl'))
+      .setDesc(t('settings.embeddingBaseUrlDesc'))
+      .addText((text) => {
+        text.setPlaceholder(model.baseUrl?.trim() || 'http://127.0.0.1:1234');
+        text.setValue(model.embeddingBaseUrl || '');
+        text.onChange((value) => {
+          void this.manager.updateModel(model.id, { embeddingBaseUrl: value.trim() || undefined });
         });
       });
 

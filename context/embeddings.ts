@@ -22,9 +22,13 @@ function embeddingsUrl(baseUrl: string): string {
   return url.endsWith('/v1') ? `${url}/embeddings` : `${url}/v1/embeddings`;
 }
 
+function resolveEmbeddingBaseUrl(model: ModelConfig): string {
+  return model.embeddingBaseUrl?.trim() || model.baseUrl;
+}
+
 function cacheKey(model: ModelConfig, text: string): string {
   return JSON.stringify([
-    model.baseUrl || 'http://127.0.0.1:1234',
+    resolveEmbeddingBaseUrl(model) || 'http://127.0.0.1:1234',
     model.embeddingModel,
     text.length,
     hashText(text),
@@ -66,17 +70,18 @@ export async function embedTexts(model: ModelConfig, texts: string[], trace?: Co
     if (cached) result[index] = cached;
     else missing.push({ index, text, key });
   });
+  const url = embeddingsUrl(resolveEmbeddingBaseUrl(model));
   trace?.event('Embedding API', 'Подготовка векторов',
-    `Модель: ${model.embeddingModel}; текстов: ${texts.length}; из кэша: ${texts.length - missing.length}; запросить: ${missing.length}`);
+    `Модель: ${model.embeddingModel}; URL: ${url}; текстов: ${texts.length}; из кэша: ${texts.length - missing.length}; запросить: ${missing.length}`);
 
   for (let offset = 0; offset < missing.length; offset += EMBEDDING_BATCH_SIZE) {
     const batch = missing.slice(offset, offset + EMBEDDING_BATCH_SIZE);
     trace?.event('Embedding API', 'Запрос /v1/embeddings',
-      `Пакет ${offset + 1}–${offset + batch.length}; текстов: ${batch.length}`);
+      `URL: ${url}; пакет ${offset + 1}–${offset + batch.length}; текстов: ${batch.length}`);
     let response;
     try {
       response = await requestUrl({
-        url: embeddingsUrl(model.baseUrl),
+        url,
         method: 'POST',
         headers: {
           'Content-Type': 'application/json;charset=utf-8',

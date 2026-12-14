@@ -255,8 +255,10 @@ export interface ModelConfig {
   maxTokens?: number;
   /** Размер контекстного окна модели в токенах (для локальных LLM). 0/undefined = без ограничения */
   contextWindow?: number;
-  /** Отдельная embedding-модель на том же сервере; пусто = семантический предотбор выключен */
+  /** Отдельная embedding-модель; пусто = семантический предотбор выключен */
   embeddingModel?: string;
+  /** Отдельный API endpoint для embedding-модели; пусто = используется baseUrl основной модели */
+  embeddingBaseUrl?: string;
   /** Provider 执行模式：'openai' = OpenAI 兼容 HTTP API（默认），'claude-cli' = 本地 Claude Code CLI */
   providerType?: ProviderType;
   /** 测试连接后拉取到的可用模型列表（运行时缓存，不持久化） */

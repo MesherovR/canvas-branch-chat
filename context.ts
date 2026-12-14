@@ -35,7 +35,7 @@ export { getAncestorChain } from './context/traversal';
 export { extractKeywords, filterCandidatesAsync, isSourceRelevantToQuery } from './context/relevance';
 export { clearExtractCache } from './context/extraction';
 export { chunkSourceText } from './context/chunking';
-export { clearEmbeddingCache } from './context/embeddings';
+export { clearEmbeddingCache, embedTexts } from './context/embeddings';
 export { shrinkTextToBudget, splitMarkdownBlocks } from './context/budget';
 export { buildContextFromChain, buildContextFromChainAsync } from './context/chain-builder';
 export { buildBranchContext, buildBranchContextAsync } from './context/branch-builder';

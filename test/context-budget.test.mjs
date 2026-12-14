@@ -56,7 +56,9 @@ function requestUrl(opts){
   if (String(opts && opts.url).endsWith('/v1/embeddings')) {
     global.__embeddingCalls = (global.__embeddingCalls || 0) + 1;
     global.__embeddingBodies = global.__embeddingBodies || [];
+    global.__embeddingUrls = global.__embeddingUrls || [];
     global.__embeddingBodies.push(JSON.parse(body));
+    global.__embeddingUrls.push(String(opts.url));
     if (global.__embeddingFail) throw new Error('embedding model unavailable');
     const request = JSON.parse(body);
     const vectorFor = text => {
@@ -159,7 +161,7 @@ const budgetFor = () => CW - MT - Math.ceil(CW * 0.1) - estimateTokens(SYS);
 try {
   await esbuild.build({
     stdin: {
-      contents: `export { buildContextFromChainAsync, buildSystemPrompt, chunkSourceText, clearEmbeddingCache, clearExtractCache, filterCandidatesAsync } from './context';\nexport { setLocale } from './locale';\nexport { estimateTokens } from './utils';`,
+      contents: `export { buildContextFromChainAsync, buildSystemPrompt, chunkSourceText, clearEmbeddingCache, clearExtractCache, embedTexts, filterCandidatesAsync } from './context';\nexport { setLocale } from './locale';\nexport { estimateTokens } from './utils';`,
       resolveDir: root,
       loader: 'ts',
     },
@@ -170,7 +172,7 @@ try {
   });
   const require = createRequire(import.meta.url);
   const bundled = require(bundlePath);
-  const { buildSystemPrompt, chunkSourceText, clearEmbeddingCache, filterCandidatesAsync, setLocale } = bundled;
+  const { buildSystemPrompt, chunkSourceText, clearEmbeddingCache, embedTexts, filterCandidatesAsync, setLocale } = bundled;
   ({ buildContextFromChainAsync, estimateTokens, clearExtractCache } = bundled);
 
   // ---------- A. Семантический отбор, таблица целиком ----------
@@ -654,6 +656,29 @@ try {
     check('ошибка embeddings возвращает безопасный исходный список', fallback.length === candidates.length);
     global.__embeddingFail = false;
     global.__filterResponse = undefined;
+  }
+
+  // ---------- U2. Отдельный endpoint для embedding-модели ----------
+  console.log('\n📦 U2. Отдельный endpoint для embedding-модели');
+  {
+    clearEmbeddingCache();
+    global.__embeddingCalls = 0;
+    global.__embeddingUrls = [];
+    const separateModel = {
+      ...model,
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      embeddingModel: 'test-embedding',
+      embeddingBaseUrl: 'http://192.168.1.50:11434/',
+    };
+
+    await embedTexts(separateModel, ['первый запрос']);
+    check('embeddings идут на отдельный адрес, а не на адрес основной модели',
+      global.__embeddingUrls.length === 1 && global.__embeddingUrls[0] === 'http://192.168.1.50:11434/v1/embeddings');
+
+    await embedTexts({ ...separateModel, embeddingBaseUrl: '   ' }, ['второй запрос']);
+    check('пустой отдельный адрес откатывается на API Endpoint основной модели',
+      global.__embeddingUrls[1] === 'http://127.0.0.1:1234/v1/embeddings');
+    clearEmbeddingCache();
   }
 
   // ---------- V. Семантическое сокращение обязательного главного источника ----------
